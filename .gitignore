@@ -1,0 +1,200 @@
+# CafeSort - .gitignore
+# Objetivo: repo reproducible para firmware C11, Backend/Frontend y documentos.
+# Se conservan los modelos desplegables de
+# cafesort/Backend-luckfox/assets/luckfox_rv1106/.
+# No se versionan builds, venvs, caches, datasets, secretos ni logs de sesion.
+
+# ---------------------------------------------------------------------------
+# C / CMake / compilacion cruzada (Backend-luckfox)
+# ---------------------------------------------------------------------------
+build/
+cmake-build-*/
+out/
+bin/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+CMakeUserPresets.json
+Makefile
+*.ninja
+.ninja_*
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.elf
+*.hex
+*.bin
+*.map
+*.d
+*.gcda
+*.gcno
+*.gcov
+*.ilk
+*.pdb
+*.exp
+*.idb
+*.iobj
+*.ipdb
+# Build de CLion/MinGW en Windows: nunca es el binario ARM.
+cafesort/Backend-luckfox/cmake-build-debug/
+# Excepcion: los modelos y metadatos SI se versionan.
+!cafesort/Backend-luckfox/assets/luckfox_rv1106/*.rknn
+!cafesort/Backend-luckfox/assets/luckfox_rv1106/*.onnx
+!cafesort/Backend-luckfox/assets/luckfox_rv1106/labels.txt
+!cafesort/Backend-luckfox/assets/luckfox_rv1106/model_manifest.json
+!cafesort/Backend-luckfox/assets/luckfox_rv1106/*.yaml
+!cafesort/Backend-luckfox/assets/luckfox_rv1106/*.md
+# Pesos crudos de entrenamiento: no son desplegables para la NPU.
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# ---------------------------------------------------------------------------
+# Python / FastAPI (Backend)
+# ---------------------------------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+__pypackages__/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyre/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+# uv.lock: NO se ignora; se versiona para reproducibilidad.
+# pnpm-lock.yaml / package-lock.json: NO se ignoran; se versionan.
+# Bases de datos locales de prueba:
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+cafesort/Backend/data/
+
+# ---------------------------------------------------------------------------
+# Astro / Node / TypeScript (Frontend)
+# ---------------------------------------------------------------------------
+node_modules/
+.astro/
+dist/
+.output/
+.vite/
+.turbo/
+.pnpm-store/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.vercel/
+.netlify/
+coverage/
+
+# ---------------------------------------------------------------------------
+# IDEs, sistema operativo y herramientas
+# ---------------------------------------------------------------------------
+.idea/
+.vscode/
+.vs/
+.fleet/
+.history/
+.settings/
+*.iml
+*.ipr
+*.iws
+.project
+.classpath
+.DS_Store
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+*.swp
+*.swo
+*~
+.clangd/
+.cache/
+.ccls-cache/
+
+# ---------------------------------------------------------------------------
+# Seguridad: variables de entorno, claves y credenciales
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+!.env.template
+.npmrc
+!.npmrc.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+*.keystore
+.ssh/
+id_rsa*
+id_ed25519*
+*id_luckfox*
+known_hosts
+
+# ---------------------------------------------------------------------------
+# Archivos pesados, datasets y respaldos
+# ---------------------------------------------------------------------------
+CAFE_DATASET/
+datasets/
+data/raw/
+data/processed/
+*.rar
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+# SketchUp: conservar Diseno.skp; ignorar backups/autosaves.
+*.skb
+*.skp.autosave
+*.skp.lock
+
+# ---------------------------------------------------------------------------
+# Logs y temporales
+# ---------------------------------------------------------------------------
+*.log
+logs/
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+
+# ---------------------------------------------------------------------------
+# Trazabilidad local (decision explicita)
+# ---------------------------------------------------------------------------
+# El log de sesiones (~2 MB) contiene trazas de terminal, rutas y posibles
+# datos sensibles. Se ignora por defecto. Si se necesita trazabilidad:
+#   git add -f "session-25c5f0e7-1256-4e43-852b-1e51bd07067a.md"
+session-25c5f0e7-1256-4e43-852b-1e51bd07067a.md
+# Para ignorar tambien futuros logs de sesion, descomentar:
+# session-*.md
