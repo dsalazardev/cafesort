@@ -44,7 +44,7 @@ cafesort/
 Documentos Docente/              Guías, talleres y esquema APA
 openspec/
   config.yaml                    Solo `schema: spec-driven`
-  changes/                       Vacío (solo .gitkeep)
+  changes/                       Change activo cafesort-luckfox-smoke-test (FW-00..FW-02)
   specs/                         Vacío (solo .gitkeep)
 Borrador de Proyecto...pdf       Taller 1 real
 Luckfox...md/.pdf                OCR de 213 páginas; no es datasheet oficial
@@ -212,14 +212,19 @@ wsl -d Ubuntu -u salazar -e bash -lc '/home/salazar/luckfox-pico/tools/linux/too
 ```
 
 Estado de herramientas:
-- El build **oficial** del firmware es CMake; en este WSL faltan `cmake` y
-  `make`. Instalarlos solo con aprobación:
-  `wsl -d Ubuntu -u salazar -e bash -lc 'sudo apt update && sudo apt install -y cmake make'`.
-  Mientras no estén, el GCC directo es el fallback verificado.
-- `rknn_api.h` **no se encontró** en WSL, SDK ni placa.
-- `librknnrt.so` **no está** en la placa; sí `/oem/usr/lib/librknnmrt.so`.
+- El build **oficial** del firmware es CMake. En WSL ya están **CMake 4.2.3** y
+  **GNU Make 4.4.1** (instalados el 2026-11-29 con aprobación); el build ARM
+  se verificó con ambos. `cmake --version` y `make --version` responden.
+- `rknn_api.h` v2.3.2 está vendorizado en
+  `cafesort/Backend-luckfox/third_party/rknn_api.h` (35.707 B, sha256
+  `c48e11a6f41b451a5fd1e4ad774ea60252d3d94f78bee9b21ea3d21b21deba9a`).
+  El SDK y la placa no traen ese header; el del proyecto es la fuente.
+- `librknnrt.so` **no está** en la placa; sí `/oem/usr/lib/librknnmrt.so`
+  (141.048 B, jul-2024) y, para este change,
+  `/root/project/lib/librknnmrt.so` 2.3.2 (223.304 B, sha256
+  `5dcaf6201a019b24d99bb05560b79a1a53fdf81451b89e0ada541ccf31cd3e84`).
 - El SDK es un checkout disperso: `/home/salazar/luckfox-pico` solo tiene
-  `tools/` y `runtime_lib/lib.tar.bz2`; no hay headers RKNN.
+  `tools/`; no hay headers RKNN.
 - No instalar paquetes ni toolchain sin aprobación del usuario.
 
 Compilar firmware legado `coffee` (ruta verificada, sin CMake):
@@ -317,13 +322,22 @@ scp "C:\Users\USUARIO\OneDrive\Escritorio\Automatización Proyecto\cafesort\Back
 scp "C:\Users\USUARIO\OneDrive\Escritorio\Automatización Proyecto\cafesort\Backend-luckfox\assets\luckfox_rv1106\labels.txt" luckfox:/root/project/models/
 ```
 
-Bloqueo actual de inferencia:
-- Placa: `/dev/rknpu`, driver v0.8.2, `/oem/usr/lib/librknnmrt.so`.
-- No hay `librknnrt.so`, `rknnlite`, demos ni `rknn_api.h`.
-- No hay ONNX Runtime en la placa; el tail ONNX no corre allí sin dependencia.
-- No hay loader C; `Backend-luckfox/main.c` es Hello World.
-- Antes de prometer inferencia: verificar compatibilidad con RKNN-Toolkit2 2.3.2
-  y conseguir `rknn_api.h` + toolchain.
+Estado de inferencia (2026-11-29):
+- Placa: `/dev/rknpu`, driver v0.8.2. `/oem/usr/lib/librknnmrt.so` (141.048 B)
+  **no** acepta el modelo 2.3.2: `failed to decode config data` + SIGSEGV.
+- El runtime 2.3.2 en `/root/project/lib/librknnmrt.so` (223.304 B, sha256
+  `5dcaf6201a019b24d99bb05560b79a1a53fdf81451b89e0ada541ccf31cd3e84`) sí
+  acepta el modelo y completa el smoke. Como `/oem` aborta, hay que definir
+  `CAFESORT_RKNN_LIB=/root/project/lib/librknnmrt.so` para forzar 2.3.2.
+- RV1106 no soporta `rknn_inputs_set`/`rknn_outputs_get` en este caso; el
+  loader C usa zero-copy `rknn_create_mem` + `rknn_set_io_mem` y salidas
+  nativas NHWC INT8 de-cuantizadas a float.
+- Loader en `cafesort/Backend-luckfox/src/main.c` y
+  `src/npu/rknn_engine.c`; el stub Hello World fue eliminado.
+- Smoke verificado: 11 detecciones, código 0, 0,22 s de pared. Precision y FPS
+  siguen sin medirse; `not_hardware_validated` continúa vigente.
+- No hay ONNX Runtime en la placa; el tail ONNX solo se usa como referencia en
+  PC.
 
 ## Hardware Contract & Pinout
 

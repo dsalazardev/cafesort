@@ -1,0 +1,20 @@
+{
+  "description": "Referencia sintetica de yolo26n-rv1106-tail.onnx para el ancla (0,0) de 80x80",
+  "input": {
+    "a0": 1.0,
+    "a1": 2.0,
+    "b0": 3.0,
+    "b1": 4.0
+  },
+  "expected": [
+    12.0,
+    12.0,
+    32.0,
+    48.0,
+    0.5,
+    0.5,
+    0.5,
+    0.5
+  ],
+  "note": "Generado con onnxruntime en PC; no es un volcado de la placa."
+}

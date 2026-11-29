@@ -8,6 +8,8 @@
 # C / CMake / compilacion cruzada (Backend-luckfox)
 # ---------------------------------------------------------------------------
 build/
+build-arm/
+build-host/
 cmake-build-*/
 out/
 bin/
