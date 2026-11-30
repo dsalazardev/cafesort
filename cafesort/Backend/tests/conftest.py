@@ -7,6 +7,8 @@ import pytest
 # Ensure importing app.main does not create/touch the real data/cafesort.db.
 _BOOTSTRAP_DB = Path(tempfile.mkdtemp(prefix="cafesort-pytest-bootstrap-")) / "bootstrap.db"
 os.environ.setdefault("CAFESORT_DB", str(_BOOTSTRAP_DB))
+os.environ.setdefault("CAFESORT_CAPTURE_ENABLED", "0")
+os.environ.setdefault("CAFESORT_TCP_ENABLED", "0")
 
 
 @pytest.fixture(autouse=True)

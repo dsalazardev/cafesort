@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from .capture import CaptureService
 from .db import default_db_path, init_db, open_db
 from .models import EventIn, TelemetryIn
 
@@ -31,14 +34,40 @@ def _json(payload: dict[str, Any]) -> str:
 def create_app(
     db_path: Path | None = None,
     dist_dir: Path | None = None,
+    capture_service: CaptureService | None = None,
+    capture_enabled: bool | None = None,
+    thumbnail_limit: int | None = None,
 ) -> FastAPI:
     resolved_db = Path(db_path) if db_path is not None else default_db_path()
     resolved_dist = Path(dist_dir) if dist_dir is not None else default_dist_dir()
     init_db(resolved_db)
+    if thumbnail_limit is None:
+        try:
+            thumbnail_limit = int(os.environ.get("CAFESORT_THUMBNAIL_LIMIT", "1000"))
+        except ValueError:
+            thumbnail_limit = 1000
+    thumbnail_limit = max(1, thumbnail_limit)
 
-    app = FastAPI(title="CafeSort Backend", version=VERSION)
+    if capture_service is None:
+        if capture_enabled is None:
+            capture_enabled = os.environ.get("CAFESORT_CAPTURE_ENABLED", "1") != "0"
+        if capture_enabled:
+            capture_service = CaptureService()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if capture_service is not None:
+            capture_service.start()
+        try:
+            yield
+        finally:
+            if capture_service is not None:
+                capture_service.stop()
+
+    app = FastAPI(title="CafeSort Backend", version=VERSION, lifespan=lifespan)
     app.state.db_path = resolved_db
     app.state.dist_dir = resolved_dist
+    app.state.capture = capture_service
 
     app.add_middleware(
         CORSMiddleware,
@@ -99,6 +128,27 @@ def create_app(
                 },
             )
             created = cursor.rowcount == 1
+            if created:
+                capture = request.app.state.capture
+                if capture is not None:
+                    thumbnail = capture.make_thumbnail(
+                        event.event_id,
+                        event.frame_id,
+                        event.class_name,
+                        event.score,
+                        event.result,
+                        event.bbox,
+                    )
+                    if thumbnail:
+                        conn.execute(
+                            "UPDATE events SET frame_path = ? WHERE event_id = ?",
+                            (thumbnail, event.event_id),
+                        )
+                        for removed in capture.prune_thumbnails(thumbnail_limit):
+                            conn.execute(
+                                "UPDATE events SET frame_path = NULL WHERE frame_path = ?",
+                                (removed,),
+                            )
         return JSONResponse(
             status_code=201 if created else 200,
             content={
@@ -155,7 +205,7 @@ def create_app(
             ).fetchone()[0]
             rows = conn.execute(
                 f"""
-                SELECT payload_json, received_at
+                SELECT payload_json, received_at, frame_path
                 FROM events{where}
                 ORDER BY received_at DESC, seq DESC
                 LIMIT ? OFFSET ?
@@ -167,6 +217,7 @@ def create_app(
         for row in rows:
             item = json.loads(row["payload_json"])
             item["received_at"] = row["received_at"]
+            item["frame_path"] = row["frame_path"]
             items.append(item)
         return {
             "items": items,
@@ -307,6 +358,100 @@ def create_app(
                 ),
             }
         )
+
+    @app.get("/api/v1/camera/status")
+    def camera_status(request: Request) -> dict[str, Any]:
+        capture = request.app.state.capture
+        if capture is None:
+            return {
+                "available": False,
+                "capture_index": None,
+                "width": 0,
+                "height": 0,
+                "frames": 0,
+                "ring_frames": 0,
+                "latest_frame_id": None,
+                "frame_missing": 0,
+                "fov_cm": 0.0,
+                "distance_cm": 0.0,
+                "bean_px_typical": 0.0,
+                "last_error": "captura desactivada",
+                "candidates": [],
+                "mode": "unavailable",
+                "apt": False,
+                "apt_geometry": False,
+                "apt_performance": "pending",
+                "macro_f1": 0.0,
+                "domain_test": "pending",
+                "calibration": "unmeasured",
+                "fps_capture": 0.0,
+                "fps_processed": 0.0,
+                "roi_x_center_norm": 0.0,
+                "crop_cm": None,
+                "crop_available": False,
+                "band_margins_px": None,
+            }
+        return capture.status()
+
+    @app.get("/api/v1/capture/roi")
+    def capture_roi(request: Request) -> dict[str, Any]:
+        capture = request.app.state.capture
+        if capture is None:
+            return {
+                "available": False,
+                "mode": "unavailable",
+                "apt": False,
+                "apt_geometry": False,
+                "apt_performance": "pending",
+                "macro_f1": 0.0,
+                "domain_test": "pending",
+                "calibration": "unmeasured",
+                "x": 0,
+                "y": 0,
+                "w": 0,
+                "h": 0,
+                "px_per_cm": 0.0,
+                "roi_x_center_norm": 0.0,
+                "source_w": 0,
+                "source_h": 0,
+                "crop_cm": None,
+                "window_cm": [8.0, 22.0],
+                "band_edges_px": None,
+                "band_margins_px": None,
+                "bean_px_typical": 0.0,
+                "fps_capture": 0.0,
+                "fps_processed": 0.0,
+                "fourcc": "----",
+                "usb_port": "unknown",
+                "reasons": ["capture_disabled"],
+            }
+        return capture.roi_status()
+
+    @app.get("/video")
+    def video(
+        request: Request,
+        crop: bool = Query(default=False),
+    ) -> StreamingResponse:
+        capture = request.app.state.capture
+        if capture is None or not capture.available or capture.latest_jpeg(crop=crop) is None:
+            raise HTTPException(status_code=503, detail="camera unavailable")
+        return StreamingResponse(
+            capture.mjpeg_stream(request, crop=crop),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+        )
+
+    @app.get("/api/v1/events/{event_id}/frame.jpg")
+    def event_frame(event_id: str, request: Request) -> FileResponse:
+        with open_db(request.app.state.db_path) as conn:
+            row = conn.execute(
+                "SELECT frame_path FROM events WHERE event_id = ?", (event_id,)
+            ).fetchone()
+        if row is None or not row["frame_path"]:
+            raise HTTPException(status_code=404, detail="frame not found")
+        path = Path(row["frame_path"])
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="frame not found")
+        return FileResponse(path, media_type="image/jpeg")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str, request: Request):

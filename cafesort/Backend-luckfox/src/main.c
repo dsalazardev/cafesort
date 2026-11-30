@@ -1,3 +1,5 @@
+#include "core/run.h"
+#include "core/sensors.h"
 #include "core/serve.h"
 #include "io_test.h"
 #include "npu/jpeg_decode.h"
@@ -53,12 +55,17 @@ static void usage(const char *program)
             "Uso:\n"
             "  %s smoke --model <modelo.rknn> --image <frame.jpg> [--dump-dir <dir>]\n"
             "  %s serve --model <modelo.rknn> [--port 5000] [--frames N] [--dump-dir <dir>] [--json]\n"
+            "  %s run --model <modelo.rknn> [--config <cafesort.conf>] [--trace <csv>]\n"
+            "  %s run --inject <maduro|pinton|verde|negro> [--config <cafesort.conf>] [--trace <csv>]\n"
             "  %s io --test\n"
+            "  %s sensors --test\n"
             "\n"
             "El frame debe ser JPEG 640x640 RGB. smoke no abre red ni GPIO.\n"
             "serve solo abre TCP 5000 y no toca GPIO ni actuadores.\n"
-            "io --test prueba servos, LEDs, buzzer e IR; no toca STEP ni FSM.\n",
-            program, program, program);
+            "run integra TCP, inferencia y FSM; --inject es solo banco.\n"
+            "io --test prueba servos, LEDs, buzzer e IR; no toca STEP ni FSM.\n"
+            "sensors --test lee HX711 y DHT una vez.\n",
+            program, program, program, program, program, program);
 }
 
 int main(int argc, char **argv)
@@ -66,6 +73,9 @@ int main(int argc, char **argv)
     const char *model = NULL;
     const char *image = NULL;
     const char *dump_dir = NULL;
+    const char *config = NULL;
+    const char *inject = NULL;
+    const char *trace = NULL;
     size_t jpeg_size = 0;
     rknn_engine_t *engine = NULL;
     yolo26_detection_t detections[CAFESORT_MAX_DETECTIONS];
@@ -82,6 +92,37 @@ int main(int argc, char **argv)
             return 2;
         }
         return cafesort_io_test();
+    }
+
+    if (strcmp(argv[1], "sensors") == 0) {
+        if (argc != 3 || strcmp(argv[2], "--test") != 0) {
+            usage(argv[0]);
+            return 2;
+        }
+        return cafesort_sensors_test();
+    }
+
+    if (strcmp(argv[1], "run") == 0) {
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+                model = argv[++i];
+            } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
+                config = argv[++i];
+            } else if (strcmp(argv[i], "--inject") == 0 && i + 1 < argc) {
+                inject = argv[++i];
+            } else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
+                trace = argv[++i];
+            } else {
+                log_error("argumento desconocido: %s", argv[i]);
+                usage(argv[0]);
+                return 2;
+            }
+        }
+        if (model == NULL && inject == NULL) {
+            usage(argv[0]);
+            return 2;
+        }
+        return cafesort_run(model, config, inject, trace);
     }
 
     if (strcmp(argv[1], "serve") == 0) {

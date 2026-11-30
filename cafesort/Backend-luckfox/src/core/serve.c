@@ -1,6 +1,7 @@
 #include "core/serve.h"
 
 #include "core/frame_queue.h"
+#include "core/latest.h"
 #include "net/tcp_server.h"
 #include "npu/jpeg_decode.h"
 #include "npu/rknn_engine.h"
@@ -26,6 +27,7 @@ typedef struct {
     yolo26_detection_t detections[CAFESORT_MAX_DETECTIONS];
     int max_frames;
     int json;
+    cafesort_latest_t *latest;
 } serve_ctx_t;
 
 static volatile sig_atomic_t g_stop;
@@ -216,6 +218,23 @@ static void *inference_thread(void *arg)
         }
 
         finished = cafesort_now_ns();
+        if (ctx->latest != NULL) {
+            if (detections > 0) {
+                int best = 0;
+                for (int i = 1; i < detections; i++) {
+                    if (ctx->detections[i].score > ctx->detections[best].score) {
+                        best = i;
+                    }
+                }
+                cafesort_latest_set(
+                    ctx->latest, slot->frame_id, slot->recv_ns,
+                    yolo26_class_names[ctx->detections[best].class_id],
+                    ctx->detections[best].score, 1);
+            } else {
+                cafesort_latest_set(ctx->latest, slot->frame_id, slot->recv_ns,
+                                    NULL, 0.0f, 0);
+            }
+        }
         print_frame(ctx, slot, detections, decode_done - decode_start,
                     infer_ns, post_ns, finished - slot->recv_ns);
         frame_queue_note_processed(&ctx->queue);
@@ -286,8 +305,9 @@ static void print_summary(const frame_queue_stats_t *s, int json)
     fflush(stdout);
 }
 
-int cafesort_serve(const char *model_path, uint16_t port, int max_frames,
-                   const char *dump_dir, int json)
+int cafesort_serve_with_latest(const char *model_path, uint16_t port,
+                               int max_frames, const char *dump_dir, int json,
+                               cafesort_latest_t *latest)
 {
     serve_ctx_t *ctx;
     pthread_t rx;
@@ -306,6 +326,7 @@ int cafesort_serve(const char *model_path, uint16_t port, int max_frames,
     }
     ctx->max_frames = max_frames;
     ctx->json = json;
+    ctx->latest = latest;
     g_stop = 0;
 
     if (frame_queue_init(&ctx->queue) != 0) {
@@ -374,4 +395,11 @@ int cafesort_serve(const char *model_path, uint16_t port, int max_frames,
     rknn_engine_close(ctx->engine);
     free(ctx);
     return rc;
+}
+
+int cafesort_serve(const char *model_path, uint16_t port, int max_frames,
+                   const char *dump_dir, int json)
+{
+    return cafesort_serve_with_latest(model_path, port, max_frames, dump_dir,
+                                       json, NULL);
 }

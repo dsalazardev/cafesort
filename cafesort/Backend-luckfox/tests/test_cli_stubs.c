@@ -1,9 +1,22 @@
+#include "core/run.h"
 #include "core/serve.h"
 #include "npu/rknn_engine.h"
 
 int cafesort_io_test(void)
 {
     return 0;
+}
+
+int cafesort_sensors_test(void)
+{
+    return 0;
+}
+
+int cafesort_run(const char *model_path, const char *config_path,
+                 const char *inject_class, const char *trace_path)
+{
+    (void)model_path; (void)config_path; (void)inject_class; (void)trace_path;
+    return 42;
 }
 
 int cafesort_serve(const char *model_path, uint16_t port, int max_frames,

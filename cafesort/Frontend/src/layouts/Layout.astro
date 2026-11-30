@@ -3,12 +3,13 @@ import "../styles/global.css";
 
 interface Props {
   title?: string;
-  active?: "panel" | "events" | "health";
+  active?: "panel" | "live" | "events" | "health";
 }
 
 const { title = "Consola de operación", active = "panel" } = Astro.props;
 const nav = [
   { key: "panel", href: "/", label: "Panel" },
+  { key: "live", href: "/live", label: "En vivo" },
   { key: "events", href: "/events", label: "Eventos" },
   { key: "health", href: "/health", label: "Salud" },
 ] as const;
@@ -22,7 +23,7 @@ const nav = [
     <meta name="theme-color" content="#080c12" />
     <meta
       name="description"
-      content="Consola de operación CafeSort: panel, eventos y salud del dispositivo."
+      content="Consola de operación CafeSort: panel, banda en vivo, eventos y salud del dispositivo."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>{title} · CafeSort</title>

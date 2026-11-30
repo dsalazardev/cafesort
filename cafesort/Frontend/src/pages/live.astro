@@ -1,0 +1,360 @@
+---
+import Layout from "../layouts/Layout.astro";
+import { API_BASE } from "../lib/api";
+---
+
+<Layout title="En vivo" active="live">
+  <section class="mb-6 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+    <div>
+      <p class="text-xs font-bold uppercase tracking-[0.18em] text-[var(--accent)]">Inspección</p>
+      <h1 class="mt-1 text-2xl font-black tracking-tight sm:text-3xl">Banda en vivo</h1>
+      <p class="mt-1 text-sm muted">
+        Vista completa con ROI. El recorte es lo que recibe la Luckfox; la ventana de inspección es 8-22 cm.
+      </p>
+    </div>
+    <p id="live-update" class="text-xs muted">Esperando datos…</p>
+  </section>
+
+  <section class="grid gap-4 lg:grid-cols-3">
+    <article class="card p-4 lg:col-span-2">
+      <div class="flex items-center justify-between gap-3">
+        <h2 class="text-sm font-bold uppercase tracking-wider">Cámara</h2>
+        <span id="camera-label" class="badge">—</span>
+      </div>
+
+      <div
+        id="camera-banner"
+        class="mt-3 hidden rounded-xl border border-[rgba(251,113,133,0.45)] bg-[rgba(251,113,133,0.08)] px-4 py-3 text-sm text-[var(--danger)]"
+        role="alert"
+      >
+        Cámara no disponible. La API y la tira de selecciones siguen funcionando.
+      </div>
+
+      <div class="mt-3 overflow-hidden rounded-xl border border-[var(--line)] bg-black">
+        <div id="video-frame" class="relative mx-auto aspect-[4/3] w-full">
+          <img
+            id="live-video"
+            src={`${API_BASE}/video`}
+            alt="Vista en vivo de la banda"
+            class="absolute inset-0 h-full w-full object-fill"
+          />
+          <div
+            id="roi-overlay"
+            class="pointer-events-none absolute hidden border-2 border-[var(--accent)] shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]"
+          >
+            <span class="absolute -top-6 left-0 whitespace-nowrap rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold text-[#04231f]">
+              ROI
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="mt-3 flex flex-wrap items-center gap-3">
+        <label class="flex items-center gap-2 text-sm">
+          <input id="show-crop" type="checkbox" class="h-4 w-4 accent-[var(--accent)]" />
+          Ver recorte del modelo
+        </label>
+        <span id="roi-label" class="text-xs muted">ventana 8-22 cm · recorte — cm</span>
+        <span id="apt-badge" class="badge hidden">—</span>
+      </div>
+    </article>
+
+    <article class="card p-4">
+      <div class="flex items-baseline justify-between gap-3">
+        <h2 class="text-sm font-bold uppercase tracking-wider">Últimas selecciones</h2>
+        <span class="text-xs muted">10</span>
+      </div>
+      <div id="live-strip" class="mt-3 space-y-2">
+        <p class="text-sm muted">Sin eventos.</p>
+      </div>
+    </article>
+  </section>
+</Layout>
+
+<script>
+  import {
+    API_BASE,
+    classLabel,
+    fetchJson,
+    formatPercent,
+    formatTimestamp,
+    formatWeight,
+    hideBanner,
+    resultLabel,
+    setText,
+    showBanner,
+    type EventItem,
+    type EventsResponse,
+  } from "../lib/api";
+
+  interface CameraStatus {
+    available: boolean;
+    capture_index: number | null;
+    width: number;
+    height: number;
+    frames: number;
+    latest_frame_id: number | null;
+    mode: string;
+    apt: boolean;
+    apt_geometry: boolean;
+    apt_performance: string;
+    last_error: string | null;
+  }
+
+  interface CaptureRoi {
+    available: boolean;
+    mode: string;
+    apt: boolean;
+    apt_geometry: boolean;
+    apt_performance: string;
+    macro_f1: number;
+    domain_test: string;
+    calibration: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    px_per_cm: number;
+    roi_x_center_norm: number;
+    source_w: number;
+    source_h: number;
+    crop_cm: [number, number] | null;
+    window_cm: [number, number];
+    band_margins_px: { left: number; right: number } | null;
+    bean_px_typical: number;
+    fps_capture: number;
+    fps_processed: number;
+    fourcc: string;
+    usb_port: string;
+    reasons: string[];
+  }
+
+  const video = document.getElementById("live-video") as HTMLImageElement | null;
+  const videoFrame = document.getElementById("video-frame");
+  const cameraBanner = document.getElementById("camera-banner");
+  const roiOverlay = document.getElementById("roi-overlay");
+  const showCrop = document.getElementById("show-crop") as HTMLInputElement | null;
+  const strip = document.getElementById("live-strip");
+  const aptBadge = document.getElementById("apt-badge");
+  let since = 0;
+  let items: EventItem[] = [];
+  let cameraWasAvailable = false;
+  let currentRoi: CaptureRoi | null = null;
+
+  function showCameraBanner(show: boolean): void {
+    cameraBanner?.classList.toggle("hidden", !show);
+    video?.classList.toggle("hidden", show);
+    if (show) {
+      roiOverlay?.classList.add("hidden");
+    }
+  }
+
+  function updateVideoSrc(): void {
+    if (!video) return;
+    const base = showCrop?.checked
+      ? `${API_BASE}/video?crop=1`
+      : `${API_BASE}/video`;
+    video.src = `${base}${base.includes("?") ? "&" : "?"}ts=${Date.now()}`;
+    videoFrame?.classList.toggle("aspect-square", Boolean(showCrop?.checked));
+    videoFrame?.classList.toggle("aspect-[4/3]", !showCrop?.checked);
+  }
+
+  function renderRoi(): void {
+    const roi = currentRoi;
+    if (!roi || !roi.available || !roi.w || !roi.source_w || !roi.source_h) {
+      roiOverlay?.classList.add("hidden");
+      if (showCrop) showCrop.disabled = true;
+      setText("roi-label", "ventana 8-22 cm · recorte — cm");
+      setText("apt-badge", "no apto");
+      aptBadge?.classList.add("badge-bad");
+      aptBadge?.classList.remove("hidden");
+      return;
+    }
+    if (showCrop) showCrop.disabled = false;
+    const crop = roi.crop_cm;
+    const cropText = crop
+      ? `${crop[0].toFixed(1)}–${crop[1].toFixed(1)}`
+      : "—";
+    setText(
+      "roi-label",
+      `ventana ${roi.window_cm[0]}-${roi.window_cm[1]} cm · recorte ${cropText} cm`,
+    );
+    setText("apt-badge", roi.apt ? "apto" : "no apto");
+    aptBadge?.classList.toggle("badge-ok", roi.apt);
+    aptBadge?.classList.toggle("badge-bad", !roi.apt);
+    aptBadge?.classList.remove("hidden");
+    aptBadge?.setAttribute("title", roi.reasons.join(" · ") || "sin motivos");
+
+    if (showCrop?.checked || !roiOverlay) {
+      roiOverlay?.classList.add("hidden");
+      return;
+    }
+    const targetW = 640;
+    const targetH = 480;
+    const sourceAspect = roi.source_w / roi.source_h;
+    const targetAspect = targetW / targetH;
+    let contentW = targetW;
+    let contentH = targetH;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (sourceAspect > targetAspect) {
+      contentH = targetW / sourceAspect;
+      offsetY = (targetH - contentH) / 2;
+    } else {
+      contentW = targetH * sourceAspect;
+      offsetX = (targetW - contentW) / 2;
+    }
+    const left = ((offsetX + (roi.x / roi.source_w) * contentW) / targetW) * 100;
+    const top = ((offsetY + (roi.y / roi.source_h) * contentH) / targetH) * 100;
+    const width = ((roi.w / roi.source_w) * contentW / targetW) * 100;
+    const height = ((roi.h / roi.source_h) * contentH / targetH) * 100;
+    roiOverlay.style.left = `${left}%`;
+    roiOverlay.style.top = `${top}%`;
+    roiOverlay.style.width = `${width}%`;
+    roiOverlay.style.height = `${height}%`;
+    roiOverlay.classList.remove("hidden");
+  }
+
+  function placeholder(): HTMLDivElement {
+    const box = document.createElement("div");
+    box.className =
+      "grid h-16 w-16 shrink-0 place-items-center rounded-lg border border-[var(--line)] bg-[var(--panel-soft)] text-[10px] muted";
+    box.textContent = "sin frame";
+    return box;
+  }
+
+  function renderStrip(): void {
+    if (!strip) return;
+    strip.replaceChildren();
+    if (items.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "text-sm muted";
+      empty.textContent = "Sin eventos.";
+      strip.appendChild(empty);
+      return;
+    }
+
+    for (const item of items) {
+      const card = document.createElement("article");
+      card.className = "flex gap-3 rounded-xl border border-[var(--line)] p-2";
+
+      if (item.frame_path) {
+        const img = document.createElement("img");
+        img.src = `${API_BASE}/api/v1/events/${encodeURIComponent(item.event_id)}/frame.jpg`;
+        img.alt = `Frame ${item.frame_id}`;
+        img.className = "h-16 w-16 shrink-0 rounded-lg border border-[var(--line)] object-cover";
+        img.loading = "lazy";
+        img.addEventListener("error", () => {
+          img.replaceWith(placeholder());
+        });
+        card.appendChild(img);
+      } else {
+        card.appendChild(placeholder());
+      }
+
+      const info = document.createElement("div");
+      info.className = "min-w-0 flex-1";
+      const top = document.createElement("div");
+      top.className = "flex items-center justify-between gap-2";
+      const name = document.createElement("strong");
+      name.className = "truncate text-sm";
+      name.textContent = classLabel(item.class_name);
+      const result = document.createElement("span");
+      result.className = "text-xs font-bold";
+      result.textContent = resultLabel(item.result);
+      top.append(name, result);
+
+      const meta = document.createElement("p");
+      meta.className = "mt-1 text-xs muted";
+      const weight = formatWeight(item.weight_g);
+      meta.textContent = `${formatPercent(item.score)} · ${weight} · ${formatTimestamp(item.received_at)}`;
+
+      info.append(top, meta);
+      if (item.synthetic) {
+        const badge = document.createElement("span");
+        badge.className = "badge badge-synth mt-1 inline-flex";
+        badge.textContent = "sintético";
+        info.appendChild(badge);
+      }
+      card.appendChild(info);
+      strip.appendChild(card);
+    }
+  }
+
+  async function loadEvents(): Promise<void> {
+    try {
+      const query = `/api/v1/events?limit=10${since > 0 ? `&since=${since}` : ""}`;
+      const response = await fetchJson<EventsResponse>(query);
+      if (since === 0) {
+        items = response.items;
+      } else if (response.items.length > 0) {
+        const merged = new Map<string, EventItem>();
+        for (const item of [...response.items, ...items]) {
+          merged.set(item.event_id, item);
+        }
+        items = [...merged.values()]
+          .sort((a, b) => b.received_at - a.received_at)
+          .slice(0, 10);
+      }
+      const newest = items.reduce((max, item) => Math.max(max, item.received_at), since);
+      since = newest;
+      renderStrip();
+      setText("live-update", `Actualizado ${new Date().toLocaleTimeString("es-CO")}`);
+      hideBanner();
+    } catch {
+      showBanner("El backend no responde. La tira muestra los últimos datos cargados.");
+    }
+  }
+
+  async function checkCamera(): Promise<void> {
+    try {
+      const status = await fetchJson<CameraStatus>("/api/v1/camera/status");
+      const wasAvailable = cameraWasAvailable;
+      cameraWasAvailable = status.available;
+      setText(
+        "camera-label",
+        status.available
+          ? `${status.mode} · ${status.width}×${status.height}`
+          : "sin cámara",
+      );
+      showCameraBanner(!status.available);
+      if (status.available && !wasAvailable) {
+        updateVideoSrc();
+      }
+      try {
+        currentRoi = await fetchJson<CaptureRoi>("/api/v1/capture/roi");
+        renderRoi();
+      } catch {
+        currentRoi = null;
+        renderRoi();
+      }
+    } catch {
+      setText("camera-label", "sin cámara");
+      showCameraBanner(true);
+      currentRoi = null;
+      renderRoi();
+    }
+  }
+
+  showCrop?.addEventListener("change", () => {
+    updateVideoSrc();
+    renderRoi();
+  });
+  video?.addEventListener("error", () => {
+    setText("camera-label", "sin cámara");
+    showCameraBanner(true);
+  });
+  video?.addEventListener("load", () => {
+    showCameraBanner(false);
+    renderRoi();
+  });
+
+  void loadEvents();
+  void checkCamera();
+  setInterval(() => {
+    if (document.visibilityState === "visible") void loadEvents();
+  }, 1000);
+  setInterval(() => {
+    if (document.visibilityState === "visible") void checkCamera();
+  }, 2000);
+</script>

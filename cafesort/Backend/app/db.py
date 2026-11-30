@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS events (
     result TEXT NOT NULL,
     gate TEXT NOT NULL,
     fault TEXT,
+    frame_path TEXT,
     synthetic INTEGER NOT NULL DEFAULT 0,
     payload_json TEXT NOT NULL,
     received_at INTEGER NOT NULL
@@ -60,6 +61,9 @@ def init_db(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with open_db(db_path) as conn:
         conn.executescript(SCHEMA)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(events)")}
+        if "frame_path" not in columns:
+            conn.execute("ALTER TABLE events ADD COLUMN frame_path TEXT")
 
 
 @contextmanager

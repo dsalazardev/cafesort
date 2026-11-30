@@ -8,8 +8,7 @@ if (-not (Test-Path $openspec)) {
     throw "openspec no encontrado"
 }
 
-# pytest necesita el padre de --basetemp; está fuera de OneDrive.
-New-Item -ItemType Directory -Force -Path "C:\pytest-tmp" | Out-Null
+# pytest usa C:/Users/USUARIO/AppData/Local/cafesort-pytest como basetemp.
 
 # 1. Backend tests, dos veces
 Push-Location "$root\cafesort\Backend"
@@ -50,6 +49,10 @@ Push-Location $root
 if ($LASTEXITCODE -ne 0) { throw "openspec telemetry falló con $LASTEXITCODE" }
 & $openspec validate "cafesort-operator-console" --strict
 if ($LASTEXITCODE -ne 0) { throw "openspec console falló con $LASTEXITCODE" }
+& $openspec validate "cafesort-live-view" --strict
+if ($LASTEXITCODE -ne 0) { throw "openspec live-view falló con $LASTEXITCODE" }
+& $openspec validate "cafesort-4k-roi-capture" --strict
+if ($LASTEXITCODE -ne 0) { throw "openspec 4k-roi falló con $LASTEXITCODE" }
 Pop-Location
 
 # 8. Smoke de UI aislado (8010 + data/smoke.db)

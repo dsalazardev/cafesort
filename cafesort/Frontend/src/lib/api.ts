@@ -32,6 +32,7 @@ export interface EventItem {
   config_hash: string;
   synthetic: boolean;
   received_at: number;
+  frame_path: string | null;
 }
 
 export interface EventsResponse {

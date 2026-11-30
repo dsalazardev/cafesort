@@ -10,6 +10,7 @@
 build/
 build-arm/
 build-host/
+build-host-wsl/
 cmake-build-*/
 out/
 bin/

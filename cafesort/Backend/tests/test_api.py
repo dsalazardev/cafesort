@@ -260,3 +260,20 @@ def test_health_db_unavailable(client: TestClient, tmp_path: Path) -> None:
     response = client.get("/api/v1/health")
     assert response.status_code == 503
     assert response.json()["db"] == "unavailable"
+
+
+def test_capture_disabled(client: TestClient) -> None:
+    status = client.get("/api/v1/camera/status")
+    assert status.status_code == 200
+    assert status.json()["available"] is False
+    assert status.json()["latest_frame_id"] is None
+    assert status.json()["apt_geometry"] is False
+    assert status.json()["mode"] == "unavailable"
+    assert client.get("/video").status_code == 503
+    assert client.get("/video?crop=1").status_code == 503
+    roi = client.get("/api/v1/capture/roi")
+    assert roi.status_code == 200
+    assert roi.json()["available"] is False
+    assert roi.json()["apt"] is False
+    assert roi.json()["x"] == 0
+

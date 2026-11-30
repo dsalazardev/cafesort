@@ -363,7 +363,7 @@ Estado de inferencia (2026-11-29):
 | HX711 DT | 68 | 21 | Entrada; celda de barra |
 | HX711 SCK | 69 | 22 | Salida |
 | IR | 55 | 4 | E18-D80NK 5 V, salida NPN; pull-up 3.3 V o divisor |
-| DHT22 | 52 | 7 | 3.3 V, pull-up 4.7 kΩ |
+| DHT11/22 | 52 | 7 | 3.3 V, pull-up 4.7 kΩ; unidad real DHT11 |
 | Servo MG90S | 58 | 9 | 5 V externo, PWM 50 Hz |
 | Servo SG90 | 59 | 10 | 5 V externo, PWM 50 Hz; verificar 180° vs 360° |
 | LED verde | 64 | 24 | 3.3 V, 220–330 Ω |
@@ -375,7 +375,7 @@ Pinout completo del header de 40 pines, con funciones alternas: [`PINOUT_LUCKFOX
 
 A4988:
 - `VMOT` 12 V, `VDD` 3.3 V, GND común.
-- `RST` y `SLP` a 3.3 V; `EN` a GND; `MS1/2/3` a GND.
+- `RST` y `SLP` a 3.3 V; `EN` a GND; `MS1` y `MS2` a 3.3 V, `MS3` a GND (1/8).
 - Capacitor 100 µF entre VMOT/GND.
 - Vref ~0.32 V para 0.4 A con R100; verificar motor/Rcs antes de subir.
 - NEMA 17 42BYGH34H-23D; confirmar corriente real; disipador.

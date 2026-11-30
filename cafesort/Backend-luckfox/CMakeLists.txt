@@ -8,6 +8,8 @@ find_package(Threads REQUIRED)
 
 add_library(cafesort_core STATIC
     src/core/frame_queue.c
+    src/core/config.c
+    src/core/latest.c
     src/net/frame_proto.c
     src/npu/jpeg_decode.c
     src/npu/runtime_candidates.c
@@ -42,6 +44,11 @@ if(NOT WIN32)
         src/hal/pwm.c
         src/hal/leds.c
         src/hal/buzzer.c
+        src/hal/hx711.c
+        src/hal/dht.c
+        src/core/motor.c
+        src/core/sensors.c
+        src/core/control.c
         src/io_test.c
     )
     target_include_directories(cafesort_hal PUBLIC src)
@@ -55,6 +62,7 @@ if(CMAKE_CROSSCOMPILING)
     add_executable(cafesort
         src/main.c
         src/core/serve.c
+        src/core/run.c
         src/npu/rknn_engine.c
     )
     target_include_directories(cafesort PRIVATE src third_party)
@@ -101,6 +109,14 @@ else()
     target_link_libraries(test_cli PRIVATE cafesort_core)
     add_test(NAME test_cli COMMAND test_cli)
 
+    add_executable(test_config tests/test_config.c)
+    target_include_directories(test_config PRIVATE src)
+    target_compile_options(test_config PRIVATE
+        -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
+    )
+    target_link_libraries(test_config PRIVATE cafesort_core)
+    add_test(NAME test_config COMMAND test_config)
+
     add_executable(test_hal
         tests/test_hal.c
         tests/gpio_sim.c
@@ -135,6 +151,32 @@ else()
         )
         target_link_libraries(test_pwm PRIVATE Threads::Threads rt)
         add_test(NAME test_pwm COMMAND test_pwm)
+
+        add_executable(test_motor
+            tests/test_motor.c
+            tests/gpio_sim.c
+            src/core/motor.c
+        )
+        target_include_directories(test_motor PRIVATE src tests)
+        target_compile_options(test_motor PRIVATE
+            -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
+            -DCAFESORT_SIM_PTHREAD
+        )
+        target_link_libraries(test_motor PRIVATE Threads::Threads rt)
+        add_test(NAME test_motor COMMAND test_motor)
+
+        add_executable(test_hx711
+            tests/test_hx711.c
+            tests/gpio_sim.c
+            src/hal/hx711.c
+        )
+        target_include_directories(test_hx711 PRIVATE src tests)
+        target_compile_options(test_hx711 PRIVATE
+            -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
+            -DCAFESORT_SIM_PTHREAD
+        )
+        target_link_libraries(test_hx711 PRIVATE m rt)
+        add_test(NAME test_hx711 COMMAND test_hx711)
 
         add_executable(test_integration tests/test_integration.c)
         target_include_directories(test_integration PRIVATE src third_party)

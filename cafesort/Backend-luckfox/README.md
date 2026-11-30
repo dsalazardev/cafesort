@@ -222,3 +222,105 @@ saltos de red.
 Alcance del smoke: valida el pipeline (JPEG → NPU → postproceso), no la
 exactitud; la equivalencia C/tail valida el postproceso, no el orden de
 canales RGB ni el letterbox.
+
+## FW-05: control físico (2026-11-30)
+
+El binario `cafesort-fw05` añade motor, HX711, DHT, configuración, FSM de 8
+estados, failsafe, traza y `run`; conserva `smoke`, `serve` y `io --test`.
+FW-04 no se sobrescribe.
+
+### Pinout usado
+
+| Señal | GPIO | Pin | Dirección |
+|---|---:|---:|---|
+| STEP | 66 | 26 | salida |
+| DIR | 67 | 27 | salida |
+| HX711 DT | 68 | 21 | entrada |
+| HX711 SCK | 69 | 22 | salida |
+| IR | 55 | 4 | entrada, activo-bajo |
+| DHT11 | 52 | 7 | bidireccional |
+| Servo maduro | 58 | 9 | PWM 50 Hz |
+| Servo rechazo | 59 | 10 | PWM 50 Hz |
+| LED verde | 64 | 24 | salida |
+| LED amarillo | 65 | 25 | salida |
+| LED rojo | 70 | 29 | salida |
+| Buzzer | 48 | 12 | salida |
+
+`EN` del A4988 a GND; MS1/MS2 a 3,3 V y MS3 a GND (1/8). El torque de
+retención existe en FAULT y el corte de VMOT es manual. El contrato completo
+está en `AGENTS.md`/`PINOUT_LUCKFOX_PICO_MAX.md`.
+
+### Comandos
+
+```bash
+./bin/cafesort-fw05 io --test
+./bin/cafesort-fw05 run --model models/yolo26n-cafe-rv1106.rknn \
+  --config cafesort.conf --trace logs/trace.csv
+./bin/cafesort-fw05 run --inject maduro --trace logs/trace-inject.csv
+./bin/cafesort-fw05 serve --model models/yolo26n-cafe-rv1106.rknn --port 5000
+```
+
+`run --inject` es solo banco: sintetiza IR/detección cada 2 s y marca
+`synthetic=1`; no valida clasificación real. `run` normal integra TCP,
+inferencia, FSM, motor, servos y sensores en el mismo proceso.
+
+### Configuración
+
+Defaults en `src/core/config.c`; ejemplo en `cafesort.conf.example`. Acepta
+`clave=valor`, ignora claves desconocidas, aplica default si falta una clave y
+aborta sin energizar si un valor está corrupto o fuera de rango. Claves
+canónicas: `step_gpio`, `dir_gpio`, `hx711_dt_gpio`, `hx711_sck_gpio`,
+`ir_gpio`, `dht_gpio`, `servo_maduro_gpio`, `servo_rechazo_gpio`,
+`led_verde_gpio`, `led_amarillo_gpio`, `led_rojo_gpio`, `buzzer_gpio`.
+
+### Failsafe
+
+- Sin frame >500 ms en RUN: `FAULT`, STEP bajo, DIR sin cambios, servos a
+  neutro, LED rojo, buzzer; motor con torque de retención.
+- Frame >250 ms en IR: `stale_frame++`, se descarta el grano, no se mueve
+  compuerta.
+- IR activo >2 s: FAULT.
+- `motor_stall`: sin cambio de STEP durante el watchdog → FAULT.
+- `gate_conflict` 3 veces en 30 s → FAULT.
+- FAULT no se auto-reinicia; tras `fault_hold_max_s` (300 s) se emite
+  `FAULT_HOLD; requiere corte manual de VMOT`. El buzzer suena **5 s** en FAULT,
+  se apaga solo y vuelve a sonar 5 s en `FAULT_HOLD`; no queda continuo.
+- HX711/DHT caídos solo incrementan contadores; no paran el lazo.
+
+### Evidencia de esta sesión
+
+- Host: `ctest` 12/12; incluye `test_config`, `test_motor` y `test_hx711`.
+- `io --test` en placa: PASS; servo MG90S/SG90 1,0/1,5/2,0 ms; LEDs; buzzer;
+  IR raw=1 active=0; no abre STEP/DIR.
+- Buzzer FAULT verificado: `t=11s value=1`, `t=17s value=0`; pulso de **5 s**,
+  no continuo.
+- HX711 corregido: `sensors --test` da raws **~-498.100** (el módulo está en
+  -498k), mediana válida y `weight_g=null` por falta de calibración. El `-1`
+  se descarta como muestra inválida.
+- DHT11: lectura válida **61-62 %RH / 25,6-25,7 °C** con checksum; falla
+  intermitentemente (1 de 3 lecturas en la última prueba), `dht_fail++`.
+- Jitter `pwm_spike jitter 1000 1500`: **FAIL**; p95 borde alto 99,2 µs
+  (pre 57,5 µs), límite 50 µs. 0.4 queda documentado como fallback PCA9685/no
+  implementado; no se declara PWM validado.
+- `run --inject`: 3 trazas por clase; maduro→`maduro`, negro→`rechazo`,
+  pinton/verde→`paso`; `decision_ms` 800-840 ms; `weight_g=null`; `synthetic=1`.
+- `run` normal: 634 frames recibidos, 197 procesados, 437 drop-oldest; al
+  cortar los frames el control entró en `FAULT (sin frame >500ms)`; `serve`
+  cerró con `counters_ok=true`; `smoke` siguió dando 11 detecciones.
+- ROI 1080p medido: banda 48 cm = 744 px → **15,5 px/cm**, grano 1,5 cm ≈
+  **23,3 px**; `bean_px<40` → `apt_geometry=false`.
+- Prueba de dominio a escala real 23,3 px: 40 recortes, **38/40 sin
+  detección**, macro-F1 **0,0833**; `domain_test=failed`, `apt_performance=false`.
+  La prueba a 50 px (macro-F1 0,7118) es solo referencia y **no** se usa para
+  declarar apto.
+- Limitaciones: **C7 no cerrada**: con 23,3 px el modelo da `detections=0` y no
+  se probaron 10 granos/clase. Peso por grano no calibrado
+  (HX711 `weight_g=null`); DHT/HX711 requieren calibración/estabilidad. Soak de
+  30 min no ejecutado; se detuvo para liberar GPIO.
+
+### Despliegue
+
+`tools/deploy-fw05.sh [luckfox]` copia `build-arm/cafesort` a
+`/root/project/bin/cafesort-fw05`, verifica sha256, copia modelo/config solo si
+faltan y **no habilita arranque automático**. El binario FW-04 y
+`/root/project/bin/cafesort.bak` se conservan.
