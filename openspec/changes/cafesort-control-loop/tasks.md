@@ -10,12 +10,12 @@
 
 ## A. Fase A: GPIO, IR, servos, LEDs y buzzer
 
-- [ ] A1 Implementar HAL GPIO con export, dirección, lectura/escritura y `unexport`; verificar con GPIO simulado que init/close no dejan pines exportados.
-- [ ] A2 Implementar IR con antirrebote de 20 ms y timestamp monotónico; verificar con una señal simulada que un rebote produce un solo evento.
-- [ ] A3 Implementar hilo PWM de 50 Hz con dos pulsos secuenciales y rango 1,0-2,0 ms; verificar en `io --test` que ambos servos se mueven sin bloquear otros hilos.
-- [ ] A4 Implementar LEDs y buzzer según la tabla de clases; verificar con `io --test` que cada salida se identifica y que el buzzer no queda activo al salir.
-- [ ] A5 Implementar `cafesort io --test` con pruebas individuales de servo, LED, buzzer e IR; verificar que no energiza el motor ni inicia FSM.
-- [ ] A6 Añadir tests host del HAL con GPIO simulado y del antirrebote; verificar que no hay `open`/`write` de sysfs en el tick de control.
+- [x] A1 Implementar HAL GPIO con export, dirección, lectura/escritura y `unexport`; verificar con GPIO simulado que init/close no dejan pines exportados. Evidencia: `test_hal` pasa; `gpio_open`/`close` deja el pin sin exportar y el simulador registra el ciclo.
+- [x] A2 Implementar IR con antirrebote de 20 ms y timestamp monotónico; verificar con una señal simulada que un rebote produce un solo evento. Evidencia: `test_hal` con rebote 0→1→0→1→0 y 20 ms; 1 evento activo, timestamp 9 ms, sin duplicado.
+- [x] A3 Implementar hilo PWM de 50 Hz con dos pulsos secuenciales y rango 1,0-2,0 ms; verificar en `io --test` que ambos servos se mueven sin bloquear otros hilos. Evidencia: `test_pwm` 80 ms, GPIO58/59 conmutan y STOP los deja en bajo; movimiento físico de servos pendiente en A7.
+- [x] A4 Implementar LEDs y buzzer según la tabla de clases; verificar con `io --test` que cada salida se identifica y que el buzzer no queda activo al salir. Evidencia: `test_hal` cubre maduro/pinton/verde/negro; buzzer a 0 al cerrar; `io --test` recorre las salidas.
+- [x] A5 Implementar `cafesort io --test` con pruebas individuales de servo, LED, buzzer e IR; verificar que no energiza el motor ni inicia FSM. Evidencia: `test_cli` acepta `io --test`; `io_test.c` solo abre 58/59/64/65/70/48/55, no 66/67, y no incluye FSM.
+- [x] A6 Añadir tests host del HAL con GPIO simulado y del antirrebote; verificar que no hay `open`/`write` de sysfs en el tick de control. Evidencia: `test_hal`/`test_pwm`; `cafesort_ir_poll` no incrementa `open_count`; el HAL escribe por fd preabierto.
 - [ ] A7 [requiere aprobación explícita] Ejecutar `io --test` en placa por cada salida: servo maduro, servo rechazo, tres LEDs, buzzer e IR; registrar evidencia y verificar que no se generan pulsos STEP y que el eje conserva torque de retención.
 
 ## B. Fase B: motor, sensores y configuración
@@ -46,6 +46,6 @@
 
 ## Workflow follow-up
 
-- 0.1 y 0.5 cerrados el 2026-11-30: el change no está bloqueado por pinout. Faltan 0.2 (servos de 180°) y 0.3 (jitter ≤50 µs) antes de implementar.
+- 0.1 y 0.5 cerrados el 2026-11-30. 0.2/0.3/0.4 siguen abiertos por hardware (LM2596/jumper); A1-A6 se adelantaron por instrucción del usuario y solo tienen evidencia host. A7 y la validación física del PWM quedan pendientes.
 - Archivar el change solo después de las fases A-C y de la revisión de Daner.
 - No iniciar FW-06 ni FW-07 hasta que este change esté archivado y el lazo físico esté validado.

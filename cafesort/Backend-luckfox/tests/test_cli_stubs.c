@@ -1,6 +1,11 @@
 #include "core/serve.h"
 #include "npu/rknn_engine.h"
 
+int cafesort_io_test(void)
+{
+    return 0;
+}
+
 int cafesort_serve(const char *model_path, uint16_t port, int max_frames,
                    const char *dump_dir, int json)
 {

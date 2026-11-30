@@ -1,0 +1,201 @@
+---
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout title="Salud" active="health">
+  <section class="mb-6 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+    <div>
+      <p class="text-xs font-bold uppercase tracking-[0.18em] text-[var(--accent)]">Dispositivo</p>
+      <h1 class="mt-1 text-2xl font-black tracking-tight sm:text-3xl">Salud del borde</h1>
+      <p class="mt-1 text-sm muted">Última telemetría, estado de la API y contadores del firmware.</p>
+    </div>
+    <p id="last-update" class="text-xs muted">Esperando datos…</p>
+  </section>
+
+  <div
+    id="synthetic-note"
+    class="mb-5 hidden rounded-xl border border-[rgba(251,191,36,0.35)] bg-[rgba(251,191,36,0.08)] px-4 py-3 text-sm text-[var(--warn)]"
+    role="status"
+  >
+    Telemetría sintética de demostración: no representa una corrida real.
+  </div>
+
+  <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Estado">
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Backend</p>
+      <p id="health-status" class="mt-2 text-xl font-bold">—</p>
+      <p id="health-detail" class="mt-1 text-xs muted">—</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Última telemetría</p>
+      <p id="telemetry-age" class="mt-2 text-xl font-bold">—</p>
+      <p id="telemetry-time" class="mt-1 text-xs muted">—</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Estado FSM</p>
+      <p id="fsm-state" class="mt-2 text-xl font-bold">—</p>
+      <p id="queue-depth" class="mt-1 text-xs muted">cola: —</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Firmware</p>
+      <p id="firmware" class="mt-2 truncate text-xl font-bold">—</p>
+      <p id="config-hash" class="mt-1 text-xs muted">config: —</p>
+    </article>
+  </section>
+
+  <section class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Recursos">
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">RSS</p>
+      <p id="rss" class="mt-2 text-xl font-bold">—</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Uptime</p>
+      <p id="uptime" class="mt-2 text-xl font-bold">—</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Ambiente</p>
+      <p id="climate" class="mt-2 text-xl font-bold">—</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Boot ID</p>
+      <p id="boot-id" class="mt-2 truncate text-xl font-bold mono">—</p>
+    </article>
+  </section>
+
+  <section class="mt-6 grid gap-4 lg:grid-cols-2">
+    <article class="card p-5">
+      <h2 class="text-sm font-bold uppercase tracking-wider">Contadores</h2>
+      <div class="table-wrap mt-4">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Contador</th>
+              <th>Valor</th>
+            </tr>
+          </thead>
+          <tbody id="counters-body">
+            <tr>
+              <td colspan="2" class="muted">Sin datos.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </article>
+
+    <article class="card p-5">
+      <h2 class="text-sm font-bold uppercase tracking-wider">Último error</h2>
+      <p id="last-error" class="mt-4 text-sm muted">—</p>
+      <h2 class="mt-6 text-sm font-bold uppercase tracking-wider">Notas</h2>
+      <p class="mt-3 text-sm muted">
+        Sin TLS ni autenticación. Esta consola es de solo lectura y está pensada
+        para la LAN directa de banco.
+      </p>
+    </article>
+  </section>
+</Layout>
+
+<script>
+  import {
+    fetchJson,
+    formatAgeSeconds,
+    formatDuration,
+    formatRss,
+    formatTimestamp,
+    hideBanner,
+    setText,
+    showBanner,
+    type Health,
+    type Telemetry,
+  } from "../lib/api";
+
+  function renderTelemetry(telemetry: Telemetry): void {
+    setText("fsm-state", telemetry.state);
+    setText("queue-depth", `cola: ${telemetry.queue_depth}`);
+    setText("firmware", telemetry.firmware);
+    setText("config-hash", `config: ${telemetry.config_hash}`);
+    setText("rss", formatRss(telemetry.rss_kb));
+    setText("uptime", formatDuration(telemetry.uptime_s));
+    const temp = telemetry.temp_c === null ? "—" : `${telemetry.temp_c.toFixed(1)} °C`;
+    const humidity = telemetry.humidity === null ? "—" : `${telemetry.humidity.toFixed(0)} %`;
+    setText("climate", `${temp} / ${humidity}`);
+    setText("boot-id", telemetry.boot_id);
+    setText("last-error", telemetry.last_error ?? "—");
+    setText("telemetry-time", formatTimestamp(telemetry.received_at));
+
+    const countersBody = document.getElementById("counters-body");
+    if (countersBody) {
+      countersBody.replaceChildren();
+      const entries = Object.entries(telemetry.counters).sort((a, b) =>
+        a[0].localeCompare(b[0]),
+      );
+      if (entries.length === 0) {
+        const row = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 2;
+        td.className = "muted";
+        td.textContent = "Sin contadores.";
+        row.appendChild(td);
+        countersBody.appendChild(row);
+      } else {
+        for (const [key, value] of entries) {
+          const row = document.createElement("tr");
+          const name = document.createElement("td");
+          name.textContent = key;
+          const count = document.createElement("td");
+          count.className = "mono";
+          count.textContent = value.toLocaleString("es-CO");
+          row.append(name, count);
+          countersBody.appendChild(row);
+        }
+      }
+    }
+
+    const note = document.getElementById("synthetic-note");
+    note?.classList.toggle("hidden", !telemetry.synthetic);
+  }
+
+  function renderHealth(health: Health): void {
+    setText("health-status", health.status === "ok" ? "conectado" : "degradado");
+    setText("health-detail", `db: ${health.db} · versión ${health.version}`);
+    setText("telemetry-age", formatAgeSeconds(health.last_telemetry_age_s));
+  }
+
+  async function refresh(): Promise<void> {
+    const telemetryPromise = fetchJson<Telemetry>("/api/v1/telemetry/latest");
+    const healthPromise = fetchJson<Health>("/api/v1/health");
+    const [telemetryResult, healthResult] = await Promise.allSettled([
+      telemetryPromise,
+      healthPromise,
+    ]);
+
+    let failed = false;
+    if (telemetryResult.status === "fulfilled") {
+      renderTelemetry(telemetryResult.value);
+    } else {
+      failed = true;
+      setText("telemetry-age", "sin datos");
+      setText("telemetry-time", "No hay telemetría persistida.");
+    }
+    if (healthResult.status === "fulfilled") {
+      renderHealth(healthResult.value);
+    } else {
+      failed = true;
+      setText("health-status", "sin conexión");
+      setText("health-detail", "La API no responde.");
+    }
+
+    if (failed) {
+      showBanner("El backend no responde. Se muestran los últimos datos conocidos.");
+    } else {
+      hideBanner();
+    }
+    setText("last-update", `Actualizado ${new Date().toLocaleTimeString("es-CO")}`);
+  }
+
+  void refresh();
+  setInterval(() => {
+    if (document.visibilityState === "visible") {
+      void refresh();
+    }
+  }, 2000);
+</script>

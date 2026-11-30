@@ -140,19 +140,32 @@ Red y puertos sugeridos (MVP):
 Evento mínimo que envía el firmware al Backend:
 ```json
 {
-  "ts": "2026-11-29T15:04:05.123Z",
+  "schema_version": 1,
+  "event_id": "b7c3f1a2:7",
+  "boot_id": "b7c3f1a2",
+  "seq": 7,
   "frame_id": 12345,
+  "ts_ms": 1796012637356,
+  "ts_mono_ns": 1234567890123,
   "class_id": 0,
   "class_name": "maduro",
-  "confidence": 0.92,
+  "score": 0.92,
   "bbox": [120, 80, 260, 240],
-  "weight_g": 12.3,
-  "temp_c": 22.1,
-  "humidity": 65.0,
+  "weight_g": 1.6,
+  "latency_ms": {"decode": 125.4, "infer": 99.4, "post": 27.8, "total": 254.2},
+  "decision_ms": 12.0,
+  "result": "maduro",
+  "gate": "mg90s",
   "belt_state": "running",
-  "fault": null
+  "fault": null,
+  "firmware": "fw06-0.1.0",
+  "config_hash": "a1b2c3d4"
 }
 ```
+
+`ts_ms` es epoch ms del flanco IR; `ts_mono_ns` y las latencias usan
+`CLOCK_MONOTONIC`. `temp_c`/`humidity` van en `/api/v1/telemetry`, no por grano.
+El orden se reconstruye por `boot_id`+`seq`, no por `ts_ms`.
 
 API mínima del Backend:
 - `GET /api/v1/health`
@@ -182,14 +195,16 @@ Contrato de captura:
 | `Backend/` | FastAPI | **0.165.0** | `uv` |
 | `Backend/` | Uvicorn | **0.55.0** | `uv` |
 | `Backend/` | Pydantic | **2.14.4** | `uv` |
-| `Backend/` | SQLAlchemy | **2.1.9** | `uv` |
-| `Backend/` | aiosqlite | **0.22.1** | `uv` |
+| `Backend/` | sqlite3 | stdlib (sin ORM) | Python |
 | `Backend/` | OpenCV | **5.1.0.95** | `uv` |
 | `Backend/` | websockets | **17.4** | `uv` |
 | `Frontend/` | Astro | **7.4.13** | `pnpm` 12.23.0 |
 | `Frontend/` | TypeScript | **7.0.2** (strict) | `pnpm` |
 | `Frontend/` | Tailwind CSS | **4.3.5** | `@tailwindcss/vite` 4.3.5 |
 | PC | Node.js | **24.18.0** instalado; Astro exige >=22.23.4 | nvm4w |
+
+El backend mínimo usa `sqlite3` de la stdlib, sin ORM. `SQLAlchemy 2.1.9` +
+`aiosqlite 0.22.1` quedan como opcionales si el backend crece.
 
 Versiones exactas consultadas en PyPI/npm el **2026-11-29**. Context7 confirmó
 los patrones vigentes: FastAPI con `lifespan` y WebSocket; Astro con islas
@@ -262,7 +277,7 @@ el usuario autorice la implementación**:
 uv venv "cafesort\Backend\.venv" --python 3.15
 uv pip install --python "cafesort\Backend\.venv\Scripts\python.exe" `
   fastapi==0.165.0 "uvicorn[standard]==0.55.0" pydantic==2.14.4 `
-  sqlalchemy==2.1.9 aiosqlite==0.22.1 opencv-python==5.1.0.95 websockets==17.4
+  opencv-python==5.1.0.95 websockets==17.4
 ```
 - Captura y API comparten el venv de `Backend/`; no crear un venv separado
   para `Backend/capture/`.
@@ -437,14 +452,15 @@ C11 embebido (`Backend-luckfox/`):
   no 4K ni RGB crudo a 30 fps.
 
 Python/Backend (`Backend/`, Python 3.15 + FastAPI 0.165):
-- Stack: FastAPI + Uvicorn + Pydantic 2.14 + SQLAlchemy 2.1 async +
-  aiosqlite 0.22 + OpenCV 5.1 + websockets 17.4; gestionado con `uv`.
+- Stack: FastAPI + Uvicorn + Pydantic 2.14 + `sqlite3` stdlib (sin ORM) +
+  OpenCV 5.1 + websockets 17.4; gestionado con `uv`.
 - `Backend/capture/`: OpenCV, sin inferencia; ejecutar captura bloqueante en
   `asyncio.to_thread`/executor; cola acotada; descartar frames viejos;
   reconectar; no bloquear el event loop; no escribir SQLite directamente.
-- `Backend/app/`: `lifespan` inicia/detiene captura y DB; SQLAlchemy async;
+- `Backend/app/`: inicializa la DB con `sqlite3` stdlib (sin ORM);
   modelos Pydantic; timestamps UTC; idempotencia por `frame_id`; WebSocket
-  broadcast; `/health`; CORS solo para `http://localhost:4321` en desarrollo.
+  broadcast; `/health`; CORS solo para `http://localhost:4321` y
+  `http://127.0.0.1:4321` en desarrollo.
 - `Frontend/` (Astro 7.4 + TypeScript 7.0 strict + Tailwind 4.3):
   `output: "static"`; islas cliente para WebSocket/SSE; `PUBLIC_API_BASE_URL`
   configurable; no acceder a SQLite ni al puerto 5000; no hardcodear IPs.
@@ -467,7 +483,7 @@ Antes de inicializar un proyecto, instalar dependencias o escribir código en
 `Backend/` o `Frontend/`:
 
 1. Llamar `resolve-library-id` para la librería exacta (FastAPI, Astro,
-   Tailwind CSS, SQLAlchemy, OpenCV, etc.).
+   Tailwind CSS, sqlite3, OpenCV, etc.).
 2. Llamar `query-docs` con una consulta acotada a un concepto (p. ej.
    “lifespan + WebSocket”, “Astro client islands”, “Tailwind 4 Vite plugin”).
 3. Contrastar la versión devuelta con PyPI/npm; pinnear la versión exacta.
@@ -514,6 +530,6 @@ verificación.
     `cafesort/`; solo se actualiza `AGENTS.md`. La implementación requiere
     aprobación explícita.
 15. **Versiones:** baseline 2026-11-29: Python 3.15.2, FastAPI 0.165.0,
-    Uvicorn 0.55.0, Pydantic 2.14.4, SQLAlchemy 2.1.9, aiosqlite 0.22.1,
+    Uvicorn 0.55.0, Pydantic 2.14.4, sqlite3 stdlib (sin ORM),
     OpenCV 5.1.0.95, websockets 17.4, Astro 7.4.13, TypeScript 7.0.2,
     Tailwind 4.3.5, pnpm 12.23.0. Revalidar antes de instalar.

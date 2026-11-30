@@ -35,6 +35,20 @@ if(NOT WIN32)
         -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
     )
     target_link_libraries(cafesort_net PUBLIC cafesort_core Threads::Threads)
+
+    add_library(cafesort_hal STATIC
+        src/hal/gpio.c
+        src/hal/ir.c
+        src/hal/pwm.c
+        src/hal/leds.c
+        src/hal/buzzer.c
+        src/io_test.c
+    )
+    target_include_directories(cafesort_hal PUBLIC src)
+    target_compile_options(cafesort_hal PRIVATE
+        -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
+    )
+    target_link_libraries(cafesort_hal PUBLIC Threads::Threads rt)
 endif()
 
 if(CMAKE_CROSSCOMPILING)
@@ -50,6 +64,7 @@ if(CMAKE_CROSSCOMPILING)
     target_link_libraries(cafesort PRIVATE
         cafesort_core
         cafesort_net
+        cafesort_hal
         Threads::Threads
         ${CMAKE_DL_LIBS}
         rt
@@ -86,6 +101,19 @@ else()
     target_link_libraries(test_cli PRIVATE cafesort_core)
     add_test(NAME test_cli COMMAND test_cli)
 
+    add_executable(test_hal
+        tests/test_hal.c
+        tests/gpio_sim.c
+        src/hal/ir.c
+        src/hal/leds.c
+        src/hal/buzzer.c
+    )
+    target_include_directories(test_hal PRIVATE src tests)
+    target_compile_options(test_hal PRIVATE
+        -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
+    )
+    add_test(NAME test_hal COMMAND test_hal)
+
     if(UNIX)
         add_executable(test_server tests/test_server.c)
         target_include_directories(test_server PRIVATE src third_party)
@@ -94,6 +122,19 @@ else()
         )
         target_link_libraries(test_server PRIVATE cafesort_net Threads::Threads)
         add_test(NAME test_server COMMAND test_server)
+
+        add_executable(test_pwm
+            tests/test_pwm.c
+            tests/gpio_sim.c
+            src/hal/pwm.c
+        )
+        target_include_directories(test_pwm PRIVATE src tests)
+        target_compile_options(test_pwm PRIVATE
+            -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
+            -DCAFESORT_SIM_PTHREAD
+        )
+        target_link_libraries(test_pwm PRIVATE Threads::Threads rt)
+        add_test(NAME test_pwm COMMAND test_pwm)
 
         add_executable(test_integration tests/test_integration.c)
         target_include_directories(test_integration PRIVATE src third_party)

@@ -1,0 +1,265 @@
+---
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout title="Panel" active="panel">
+  <section class="mb-6 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+    <div>
+      <p class="text-xs font-bold uppercase tracking-[0.18em] text-[var(--accent)]">Operación</p>
+      <h1 class="mt-1 text-2xl font-black tracking-tight sm:text-3xl">Panel de la banda</h1>
+      <p class="mt-1 text-sm muted">Totales, ritmo y salud del dispositivo en la última hora.</p>
+    </div>
+    <p id="last-update" class="text-xs muted">Esperando datos…</p>
+  </section>
+
+  <div
+    id="synthetic-note"
+    class="mb-5 hidden rounded-xl border border-[rgba(251,191,36,0.35)] bg-[rgba(251,191,36,0.08)] px-4 py-3 text-sm text-[var(--warn)]"
+    role="status"
+  >
+    Datos sintéticos de demostración: no son resultados reales de la banda.
+  </div>
+
+  <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Totales">
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Granos</p>
+      <p id="total-grains" class="mt-2 text-3xl font-black">—</p>
+      <p class="mt-1 text-xs muted">última hora</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Throughput</p>
+      <p id="throughput" class="mt-2 text-3xl font-black">—</p>
+      <p class="mt-1 text-xs muted">granos/hora</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Rechazo</p>
+      <p id="reject-rate" class="mt-2 text-3xl font-black">—</p>
+      <p class="mt-1 text-xs muted">del total</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Último fault</p>
+      <p id="last-fault" class="mt-2 truncate text-xl font-bold">—</p>
+      <p class="mt-1 text-xs muted">o “sin faults”</p>
+    </article>
+  </section>
+
+  <section class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Salud">
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Backend</p>
+      <p id="backend-status" class="mt-2 text-xl font-bold">—</p>
+      <p id="last-event" class="mt-1 text-xs muted">último evento: —</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">RSS</p>
+      <p id="rss" class="mt-2 text-xl font-bold">—</p>
+      <p class="mt-1 text-xs muted">memoria del borde</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Uptime</p>
+      <p id="uptime" class="mt-2 text-xl font-bold">—</p>
+      <p class="mt-1 text-xs muted">desde el arranque</p>
+    </article>
+    <article class="card p-4">
+      <p class="text-xs font-semibold uppercase tracking-wider muted">Ambiente</p>
+      <p id="climate" class="mt-2 text-xl font-bold">—</p>
+      <p id="version" class="mt-1 text-xs muted">firmware: —</p>
+    </article>
+  </section>
+
+  <section class="mt-6 grid gap-4 lg:grid-cols-2">
+    <article class="card p-5">
+      <div class="flex items-baseline justify-between gap-3">
+        <h2 class="text-sm font-bold uppercase tracking-wider">Por clase</h2>
+        <span class="text-xs muted">última hora</span>
+      </div>
+      <div id="class-bars" class="mt-5 space-y-4">
+        <p class="text-sm muted">Sin datos.</p>
+      </div>
+    </article>
+
+    <article class="card p-5">
+      <div class="flex items-baseline justify-between gap-3">
+        <h2 class="text-sm font-bold uppercase tracking-wider">Throughput</h2>
+        <span class="text-xs muted">últimos 30 ciclos</span>
+      </div>
+      <svg
+        id="sparkline"
+        class="sparkline mt-4"
+        viewBox="0 0 300 80"
+        role="img"
+        aria-label="Serie de throughput"
+      >
+        <line x1="0" y1="70" x2="300" y2="70" stroke="var(--line)" stroke-width="1" />
+        <polyline
+          id="sparkline-line"
+          fill="none"
+          stroke="var(--accent)"
+          stroke-width="2"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+          points=""
+        />
+      </svg>
+      <p class="mt-2 text-xs muted">Cada punto es un ciclo de polling de 2 s.</p>
+    </article>
+  </section>
+</Layout>
+
+<script>
+  import {
+    classLabel,
+    fetchJson,
+    formatAgeSeconds,
+    formatDuration,
+    formatPercent,
+    formatRss,
+    formatTimestamp,
+    hideBanner,
+    setText,
+    showBanner,
+    type ClassName,
+    type Health,
+    type Stats,
+    type Telemetry,
+  } from "../lib/api";
+
+  const classOrder: ClassName[] = ["maduro", "pinton", "verde", "negro"];
+  const history: number[] = [];
+
+  function formatCount(value: number): string {
+    return value.toLocaleString("es-CO");
+  }
+
+  function renderBars(stats: Stats): void {
+    const container = document.getElementById("class-bars");
+    if (!container) return;
+    container.replaceChildren();
+    const max = Math.max(1, ...classOrder.map((name) => stats.by_class[name] ?? 0));
+    for (const name of classOrder) {
+      const count = stats.by_class[name] ?? 0;
+      const row = document.createElement("div");
+      row.className = "space-y-1";
+
+      const head = document.createElement("div");
+      head.className = "flex items-center justify-between text-sm";
+      const label = document.createElement("span");
+      label.textContent = classLabel(name);
+      const value = document.createElement("span");
+      value.className = "mono muted";
+      value.textContent = formatCount(count);
+      head.append(label, value);
+
+      const track = document.createElement("div");
+      track.className = "bar-track";
+      const fill = document.createElement("div");
+      fill.className = "bar-fill";
+      fill.style.width = `${Math.round((count / max) * 100)}%`;
+      track.appendChild(fill);
+
+      row.append(head, track);
+      container.appendChild(row);
+    }
+  }
+
+  function renderSparkline(): void {
+    const line = document.getElementById("sparkline-line");
+    if (!line) return;
+    if (history.length === 0) {
+      line.setAttribute("points", "");
+      return;
+    }
+    const max = Math.max(1, ...history);
+    const step = history.length > 1 ? 300 / (history.length - 1) : 150;
+    const points = history.map((value, index) => {
+      const x = history.length > 1 ? index * step : 150;
+      const y = 70 - (value / max) * 55;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    line.setAttribute("points", points.join(" "));
+  }
+
+  function renderStats(stats: Stats): void {
+    setText("total-grains", formatCount(stats.total));
+    setText("throughput", `${stats.throughput_per_hour.toFixed(1)}/h`);
+    const reject = stats.total > 0 ? stats.by_result.rechazo / stats.total : 0;
+    setText("reject-rate", formatPercent(reject));
+    const faultEntries = Object.entries(stats.faults).sort((a, b) => b[1] - a[1]);
+    setText(
+      "last-fault",
+      faultEntries.length > 0 ? `${faultEntries[0][0]} (${faultEntries[0][1]})` : "sin faults",
+    );
+    setText("last-event", `último evento: ${formatTimestamp(stats.latest_received_at)}`);
+    renderBars(stats);
+
+    history.push(stats.throughput_per_hour);
+    if (history.length > 30) history.shift();
+    renderSparkline();
+
+    const synthetic = document.getElementById("synthetic-note");
+    if (synthetic) {
+      synthetic.classList.toggle("hidden", stats.synthetic === 0);
+    }
+  }
+
+  function renderTelemetry(telemetry: Telemetry): void {
+    setText("rss", formatRss(telemetry.rss_kb));
+    setText("uptime", formatDuration(telemetry.uptime_s));
+    const temp = telemetry.temp_c === null ? "—" : `${telemetry.temp_c.toFixed(1)} °C`;
+    const humidity = telemetry.humidity === null ? "—" : `${telemetry.humidity.toFixed(0)} %`;
+    setText("climate", `${temp} / ${humidity}`);
+    setText("version", `firmware: ${telemetry.firmware}`);
+  }
+
+  function renderHealth(health: Health): void {
+    setText("backend-status", health.status === "ok" ? "conectado" : "degradado");
+    if (health.last_telemetry_age_s !== null) {
+      setText("last-event", `último evento: ${formatAgeSeconds(health.last_event_age_s)}`);
+    }
+  }
+
+  async function refresh(): Promise<void> {
+    const statsPromise = fetchJson<Stats>("/api/v1/stats?window=1h");
+    const telemetryPromise = fetchJson<Telemetry>("/api/v1/telemetry/latest");
+    const healthPromise = fetchJson<Health>("/api/v1/health");
+    const [statsResult, telemetryResult, healthResult] = await Promise.allSettled([
+      statsPromise,
+      telemetryPromise,
+      healthPromise,
+    ]);
+
+    let failed = false;
+    if (statsResult.status === "fulfilled") {
+      renderStats(statsResult.value);
+    } else {
+      failed = true;
+    }
+    if (telemetryResult.status === "fulfilled") {
+      renderTelemetry(telemetryResult.value);
+    } else {
+      failed = true;
+    }
+    if (healthResult.status === "fulfilled") {
+      renderHealth(healthResult.value);
+    } else {
+      failed = true;
+      setText("backend-status", "sin conexión");
+    }
+
+    if (failed) {
+      showBanner("El backend no responde. Se muestran los últimos datos conocidos.");
+    } else {
+      hideBanner();
+    }
+    setText(
+      "last-update",
+      `Actualizado ${new Date().toLocaleTimeString("es-CO")}`,
+    );
+  }
+
+  void refresh();
+  setInterval(() => {
+    if (document.visibilityState === "visible") {
+      void refresh();
+    }
+  }, 2000);
+</script>

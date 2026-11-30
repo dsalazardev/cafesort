@@ -1,0 +1,86 @@
+---
+import "../styles/global.css";
+
+interface Props {
+  title?: string;
+  active?: "panel" | "events" | "health";
+}
+
+const { title = "Consola de operación", active = "panel" } = Astro.props;
+const nav = [
+  { key: "panel", href: "/", label: "Panel" },
+  { key: "events", href: "/events", label: "Eventos" },
+  { key: "health", href: "/health", label: "Salud" },
+] as const;
+---
+
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#080c12" />
+    <meta
+      name="description"
+      content="Consola de operación CafeSort: panel, eventos y salud del dispositivo."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>{title} · CafeSort</title>
+  </head>
+  <body>
+    <header class="border-b border-[var(--line)] bg-[rgba(8,12,18,0.82)] backdrop-blur">
+      <div class="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <a href="/" class="flex items-center gap-3">
+          <span class="grid h-9 w-9 place-items-center rounded-xl border border-[var(--line)] bg-[var(--panel)] text-sm font-black text-[var(--accent)]">
+            CS
+          </span>
+          <span>
+            <span class="block text-sm font-bold tracking-wide">CafeSort</span>
+            <span class="block text-xs muted">Consola de operación</span>
+          </span>
+        </a>
+        <nav class="flex flex-wrap gap-1" aria-label="Navegación principal">
+          {
+            nav.map((item) => (
+              <a
+                href={item.href}
+                aria-current={active === item.key ? "page" : undefined}
+                class:list={[
+                  "rounded-lg px-3 py-2 text-sm font-semibold transition-colors",
+                  active === item.key
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--muted)] hover:text-[var(--text)]",
+                ]}
+              >
+                {item.label}
+              </a>
+            ))
+          }
+        </nav>
+      </div>
+    </header>
+
+    <main class="mx-auto max-w-7xl px-4 py-6">
+      <div
+        id="global-banner"
+        class="mb-5 hidden rounded-xl border border-[rgba(251,113,133,0.45)] bg-[rgba(251,113,133,0.08)] px-4 py-3 text-sm text-[var(--danger)]"
+        role="alert"
+      >
+        <span class="font-bold">Sin conexión con el backend.</span>
+        <span id="global-banner-detail">Se muestran los últimos datos conocidos.</span>
+      </div>
+      <slot />
+    </main>
+
+    <footer class="mx-auto max-w-7xl px-4 pb-8 pt-4 text-xs muted">
+      <p>
+        CafeSort · telemetría de banco · sin TLS ni autenticación · solo LAN directa.
+      </p>
+      <noscript>
+        <p class="mt-2 text-[var(--warn)]">
+          Esta consola necesita JavaScript para consultar la API.
+        </p>
+      </noscript>
+    </footer>
+  </body>
+</html>

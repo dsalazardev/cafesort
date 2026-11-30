@@ -1,0 +1,20 @@
+[project]
+name = "cafesort-backend"
+version = "0.1.0"
+description = "CafeSort telemetry ingest and operator API"
+requires-python = ">=3.15"
+dependencies = [
+    "fastapi==0.165.0",
+    "uvicorn[standard]==0.55.0",
+    "pydantic==2.14.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.4.2",
+    "httpx==0.28.1",
+]
+
+[tool.pytest.ini_options]
+addopts = "--basetemp=C:/pytest-tmp/cafesort -p no:cacheprovider"
+testpaths = ["tests"]

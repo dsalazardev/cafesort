@@ -1,4 +1,5 @@
 #include "core/serve.h"
+#include "io_test.h"
 #include "npu/jpeg_decode.h"
 #include "npu/rknn_engine.h"
 #include "npu/yolo26_post.h"
@@ -52,10 +53,12 @@ static void usage(const char *program)
             "Uso:\n"
             "  %s smoke --model <modelo.rknn> --image <frame.jpg> [--dump-dir <dir>]\n"
             "  %s serve --model <modelo.rknn> [--port 5000] [--frames N] [--dump-dir <dir>] [--json]\n"
+            "  %s io --test\n"
             "\n"
             "El frame debe ser JPEG 640x640 RGB. smoke no abre red ni GPIO.\n"
-            "serve solo abre TCP 5000 y no toca GPIO ni actuadores.\n",
-            program, program);
+            "serve solo abre TCP 5000 y no toca GPIO ni actuadores.\n"
+            "io --test prueba servos, LEDs, buzzer e IR; no toca STEP ni FSM.\n",
+            program, program, program);
 }
 
 int main(int argc, char **argv)
@@ -71,6 +74,14 @@ int main(int argc, char **argv)
     if (argc < 2) {
         usage(argv[0]);
         return 2;
+    }
+
+    if (strcmp(argv[1], "io") == 0) {
+        if (argc != 3 || strcmp(argv[2], "--test") != 0) {
+            usage(argv[0]);
+            return 2;
+        }
+        return cafesort_io_test();
     }
 
     if (strcmp(argv[1], "serve") == 0) {

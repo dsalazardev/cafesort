@@ -173,6 +173,7 @@ Si falta una clave se usa el default; si está corrupta o fuera de rango, el pro
 ## Migration Plan
 
 1. Fase 0: pinout y pinmux cerrados (0.1/0.5); faltan servo 180° y jitter; sin estos dos no se escribe código.
+   **Excepción 2026-11-30:** por instrucción del usuario se implementó Fase A (A1-A6) con tests host antes de cerrar 0.2/0.3; 0.2/0.3/0.4 y A7 siguen abiertos y el PWM no está validado en placa.
 2. Fase A: HAL, IR, PWM, LEDs/buzzer, `io --test`, tests host.
 3. Fase B: motor, HX711, DHT22, config, tests con reloj simulado.
 4. Fase C: FSM, correlación, watchdog, failsafe, `run`, soak 30 min, despliegue.
