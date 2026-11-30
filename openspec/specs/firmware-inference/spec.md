@@ -18,19 +18,28 @@ El firmware SHALL compilarse en C11 con CMake 3.16 o superior y el toolchain `ar
 - **THEN** el build falla con un mensaje que indica la dependencia faltante y no produce un binario Windows
 
 ### Requirement: Carga del runtime RKNN con orden configurable
-El firmware SHALL buscar `librknnmrt.so` en el orden `CAFESORT_RKNN_LIB`, `/root/project/lib` y `/oem/usr/lib`, y SHALL usar la primera que abra e inicialice el modelo; SHALL reportar la ruta y versión usadas. Un runtime que aborte el proceso SHALL registrarse como incompatible y no SHALL usarse por defecto con modelos RKNN-Toolkit2 2.3.2.
+
+El firmware SHALL buscar `librknnmrt.so` en el orden `CAFESORT_RKNN_LIB`, `/root/project/lib` y `/oem/usr/lib`, y SHALL usar la primera que abra e inicialice el modelo; SHALL reportar la ruta y versión usadas. Un runtime que aborte el proceso SHALL registrarse como incompatible y no SHALL usarse por defecto con modelos RKNN-Toolkit2 2.3.2. El modo continuo SHALL completar la selección y la carga del modelo antes de aceptar frames TCP.
 
 #### Scenario: Runtime 2.3.2 usado por defecto
+
 - **WHEN** no hay variable de entorno y `/root/project/lib/librknnmrt.so` acepta el modelo
 - **THEN** el firmware lo usa, reporta esa ruta y continúa la inferencia
 
 #### Scenario: Runtime del firmware incompatible
+
 - **WHEN** `/oem/usr/lib/librknnmrt.so` aborta el proceso (`failed to decode config data` + SIGSEGV) con un modelo 2.3.2
 - **THEN** se registra como incompatible, no se usa por defecto y no se promete recuperación dentro del mismo proceso
 
 #### Scenario: Ningún runtime acepta el modelo
+
 - **WHEN** ninguna de las rutas abre una librería que acepte el modelo
 - **THEN** el firmware termina con código distinto de cero y muestra el error de cada candidato, sin ejecutar inferencia
+
+#### Scenario: Runtime seleccionado antes de aceptar frames
+
+- **WHEN** se inicia el modo continuo
+- **THEN** el runtime y el modelo se validan antes de abrir el listener TCP y de aceptar el primer frame
 
 ### Requirement: Tipo y de-cuantización de las salidas
 El firmware SHALL de-cuantizar las salidas `INT8` con `scale`/`zero_point` antes de `sigmoid` (camino verificado en RV1106) y SHALL registrar `dtype`, `fmt`, `qnt_type`, `scale` y `zp` de cada tensor; solicitar `want_float=1` queda permitido solo si el runtime lo soporta y no se usa en esta placa.
@@ -117,3 +126,22 @@ El firmware SHALL ofrecer un modo de prueba que cargue el modelo, procese una ú
 #### Scenario: Recurso faltante
 - **WHEN** falta el modelo, la imagen o el runtime
 - **THEN** termina con código distinto de cero e indica el recurso faltante
+
+### Requirement: Memoria RKNN persistente
+
+El firmware SHALL crear la memoria de entrada y las seis salidas RKNN una vez al abrir el modelo, SHALL configurar `rknn_set_io_mem` una vez y SHALL reutilizar buffers de salida en cada frame; SHALL NOT crear, destruir ni asignar memoria RKNN por frame.
+
+#### Scenario: Apertura del modelo
+
+- **WHEN** el modelo se abre correctamente
+- **THEN** la memoria de entrada y las seis salidas se crean y configuran una sola vez
+
+#### Scenario: Frames consecutivos
+
+- **WHEN** se procesan frames consecutivos
+- **THEN** no se crea ni destruye memoria RKNN entre frames y las asignaciones del camino RKNN no aumentan
+
+#### Scenario: Cierre ordenado
+
+- **WHEN** el proceso termina o recibe una señal
+- **THEN** libera la memoria RKNN una sola vez y no deja recursos del runtime abiertos

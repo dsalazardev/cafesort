@@ -73,6 +73,22 @@ int test_jpeg(const char *valid_path, const char *wrong_path)
     ms = t1 - t0;
     printf("test_jpeg: 640x640 RGB OK, decode_cpu_ms=%.2f\n", ms);
 
+    jpeg_decode_arena_reset_stats();
+    for (int i = 0; i < 1000; i++) {
+        if (jpeg_decode_rgb(g_jpeg, len, g_rgb, sizeof(g_rgb)) != 0) {
+            fprintf(stderr, "test_jpeg: decode %d del lazo fallo\n", i);
+            return 1;
+        }
+    }
+    {
+        size_t peak = jpeg_decode_arena_peak();
+        if (peak == 0 || peak > (4u * 1024u * 1024u)) {
+            fprintf(stderr, "test_jpeg: arena peak fuera de rango: %zu\n", peak);
+            return 1;
+        }
+        printf("test_jpeg: 1000 decodes, arena_peak=%zu B\n", peak);
+    }
+
     memset(corrupt, 0xFF, sizeof(corrupt));
     if (jpeg_decode_rgb(corrupt, sizeof(corrupt), g_rgb, sizeof(g_rgb)) == 0) {
         fprintf(stderr, "test_jpeg: JPEG corrupto no fue rechazado\n");

@@ -1,9 +1,11 @@
+#include "core/serve.h"
 #include "npu/jpeg_decode.h"
 #include "npu/rknn_engine.h"
 #include "npu/yolo26_post.h"
 #include "util/buffers.h"
 #include "util/log.h"
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,10 +51,11 @@ static void usage(const char *program)
     fprintf(stderr,
             "Uso:\n"
             "  %s smoke --model <modelo.rknn> --image <frame.jpg> [--dump-dir <dir>]\n"
+            "  %s serve --model <modelo.rknn> [--port 5000] [--frames N] [--dump-dir <dir>] [--json]\n"
             "\n"
-            "El frame debe ser JPEG 640x640 RGB. No abre red ni GPIO.\n"
-            "Con --dump-dir escribe las seis cabezas y decoded.bin para verificacion.\n",
-            program);
+            "El frame debe ser JPEG 640x640 RGB. smoke no abre red ni GPIO.\n"
+            "serve solo abre TCP 5000 y no toca GPIO ni actuadores.\n",
+            program, program);
 }
 
 int main(int argc, char **argv)
@@ -65,7 +68,58 @@ int main(int argc, char **argv)
     yolo26_detection_t detections[CAFESORT_MAX_DETECTIONS];
     int count;
 
-    if (argc < 2 || strcmp(argv[1], "smoke") != 0) {
+    if (argc < 2) {
+        usage(argv[0]);
+        return 2;
+    }
+
+    if (strcmp(argv[1], "serve") == 0) {
+        uint16_t port = 5000;
+        int max_frames = 0;
+        int json = 0;
+
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+                model = argv[++i];
+            } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+                char *end = NULL;
+                unsigned long value;
+                errno = 0;
+                value = strtoul(argv[++i], &end, 10);
+                if (errno != 0 || end == argv[i] || *end != '\0' ||
+                    value == 0 || value > 65535) {
+                    log_error("puerto invalido: %s", argv[i]);
+                    return 2;
+                }
+                port = (uint16_t)value;
+            } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+                char *end = NULL;
+                long value;
+                errno = 0;
+                value = strtol(argv[++i], &end, 10);
+                if (errno != 0 || end == argv[i] || *end != '\0' || value < 0) {
+                    log_error("frames invalido: %s", argv[i]);
+                    return 2;
+                }
+                max_frames = (int)value;
+            } else if (strcmp(argv[i], "--dump-dir") == 0 && i + 1 < argc) {
+                dump_dir = argv[++i];
+            } else if (strcmp(argv[i], "--json") == 0) {
+                json = 1;
+            } else {
+                log_error("argumento desconocido: %s", argv[i]);
+                usage(argv[0]);
+                return 2;
+            }
+        }
+        if (model == NULL) {
+            usage(argv[0]);
+            return 2;
+        }
+        return cafesort_serve(model, port, max_frames, dump_dir, json);
+    }
+
+    if (strcmp(argv[1], "smoke") != 0) {
         usage(argv[0]);
         return 2;
     }

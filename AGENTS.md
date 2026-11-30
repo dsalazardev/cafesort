@@ -347,12 +347,16 @@ Estado de inferencia (2026-11-29):
 | DIR | 67 | 27 | A4988 DIR |
 | HX711 DT | 68 | 21 | Entrada; celda de barra |
 | HX711 SCK | 69 | 22 | Salida |
-| IR | TBD | TBD | E18-D80NK 5 V, salida NPN; pull-up 3.3 V o divisor |
-| DHT22 | TBD | TBD | 3.3 V, pull-up 4.7 kΩ |
-| Servo MG90S | TBD | TBD | 5 V externo, PWM 50 Hz |
-| Servo SG90 | TBD | TBD | 5 V externo, PWM 50 Hz; verificar 180° vs 360° |
-| LED rojo/verde/amarillo | TBD | TBD | 3.3 V, 220–330 Ω |
-| Buzzer | TBD | TBD | 5 V, transistor NPN + diodo |
+| IR | 55 | 4 | E18-D80NK 5 V, salida NPN; pull-up 3.3 V o divisor |
+| DHT22 | 52 | 7 | 3.3 V, pull-up 4.7 kΩ |
+| Servo MG90S | 58 | 9 | 5 V externo, PWM 50 Hz |
+| Servo SG90 | 59 | 10 | 5 V externo, PWM 50 Hz; verificar 180° vs 360° |
+| LED verde | 64 | 24 | 3.3 V, 220–330 Ω |
+| LED amarillo | 65 | 25 | 3.3 V, 220–330 Ω |
+| LED rojo | 70 | 29 | 3.3 V, 220–330 Ω |
+| Buzzer | 48 | 12 | 5 V, transistor NPN + diodo |
+
+Pinout completo del header de 40 pines, con funciones alternas: [`PINOUT_LUCKFOX_PICO_MAX.md`](PINOUT_LUCKFOX_PICO_MAX.md). Verificado en placa el 2026-11-30: pinmux libre para todos los pines usados; GPIO65 confirmado con LED en el pin físico 25. El pin 16 es `GPIO1_C3` (GPIO51) y no se usa en CafeSort; `GPIO2_B0` (GPIO72) es el pin 17.
 
 A4988:
 - `VMOT` 12 V, `VDD` 3.3 V, GND común.

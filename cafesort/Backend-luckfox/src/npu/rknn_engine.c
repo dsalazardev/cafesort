@@ -1,6 +1,9 @@
 #include "npu/rknn_engine.h"
+#include "npu/runtime_candidates.h"
 #include "util/log.h"
+#include "util/time_util.h"
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdint.h>
@@ -35,6 +38,9 @@ struct rknn_engine {
     rknn_tensor_attr in_attr;
     rknn_tensor_attr logical_out_attrs[RKNN_MAX_OUTPUTS];
     rknn_tensor_attr out_attrs[RKNN_MAX_OUTPUTS];
+    rknn_tensor_mem *in_mem;
+    rknn_tensor_mem *out_mems[RKNN_MAX_OUTPUTS];
+    float *out_floats[RKNN_MAX_OUTPUTS];
 
     fn_rknn_init init;
     fn_rknn_destroy destroy;
@@ -188,6 +194,91 @@ static int query_model_attrs(rknn_engine_t *e)
             e->out_attrs[i].n_dims != 4 ||
             e->out_attrs[i].dims[3] != 4) {
             log_error("rknn: salida nativa %u no es NHWC con 4 canales", i);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int release_io(rknn_engine_t *e)
+{
+    int mems = 0;
+
+    if (e == NULL) {
+        return 0;
+    }
+    for (int i = 0; i < 6; i++) {
+        if (e->out_mems[i] != NULL && e->destroy_mem != NULL) {
+            e->destroy_mem(e->ctx, e->out_mems[i]);
+            mems++;
+        }
+        e->out_mems[i] = NULL;
+        free(e->out_floats[i]);
+        e->out_floats[i] = NULL;
+    }
+    if (e->in_mem != NULL && e->destroy_mem != NULL) {
+        e->destroy_mem(e->ctx, e->in_mem);
+        mems++;
+    }
+    e->in_mem = NULL;
+    return mems;
+}
+
+static int count_open_fds(void)
+{
+    DIR *dir = opendir("/proc/self/fd");
+    int count = 0;
+    struct dirent *entry;
+
+    if (dir == NULL) {
+        return -1;
+    }
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] != '.') {
+            count++;
+        }
+    }
+    closedir(dir);
+    return count;
+}
+
+static int prepare_io(rknn_engine_t *e)
+{
+    const uint32_t in_size = e->in_attr.size_with_stride ?
+                             e->in_attr.size_with_stride : e->in_attr.size;
+
+    e->in_mem = e->create_mem(e->ctx, in_size);
+    if (e->in_mem == NULL || e->in_mem->virt_addr == NULL) {
+        log_error("rknn: no pude crear memoria de entrada persistente");
+        release_io(e);
+        return -1;
+    }
+    if (e->set_io_mem(e->ctx, e->in_mem, &e->in_attr) != 0) {
+        log_error("rknn: rknn_set_io_mem de entrada fallo");
+        release_io(e);
+        return -1;
+    }
+
+    for (int i = 0; i < 6; i++) {
+        const uint32_t size = e->out_attrs[i].size_with_stride ?
+                              e->out_attrs[i].size_with_stride :
+                              e->out_attrs[i].size;
+        e->out_mems[i] = e->create_mem(e->ctx, size);
+        if (e->out_mems[i] == NULL || e->out_mems[i]->virt_addr == NULL) {
+            log_error("rknn: no pude crear memoria de salida persistente %d", i);
+            release_io(e);
+            return -1;
+        }
+        if (e->set_io_mem(e->ctx, e->out_mems[i], &e->out_attrs[i]) != 0) {
+            log_error("rknn: rknn_set_io_mem de salida %d fallo", i);
+            release_io(e);
+            return -1;
+        }
+        e->out_floats[i] = malloc((size_t)e->out_attrs[i].n_elems *
+                                  sizeof(float));
+        if (e->out_floats[i] == NULL) {
+            log_error("rknn: sin memoria para buffers float persistentes");
+            release_io(e);
             return -1;
         }
     }
@@ -461,8 +552,7 @@ int rknn_engine_set_dump_dir(rknn_engine_t *e, const char *dir)
 
 int rknn_engine_open(rknn_engine_t **engine, const char *model_path)
 {
-    const char *env_path;
-    const char *candidates[3];
+    const char *candidates[RKNN_RUNTIME_MAX_CANDIDATES];
     int candidate_count = 0;
     void *model = NULL;
     size_t model_size = 0;
@@ -476,12 +566,8 @@ int rknn_engine_open(rknn_engine_t **engine, const char *model_path)
         return -1;
     }
 
-    env_path = getenv("CAFESORT_RKNN_LIB");
-    if (env_path != NULL && env_path[0] != '\0') {
-        candidates[candidate_count++] = env_path;
-    }
-    candidates[candidate_count++] = "/oem/usr/lib/librknnmrt.so";
-    candidates[candidate_count++] = "/root/project/lib/librknnmrt.so";
+    candidate_count = rknn_runtime_candidates(getenv("CAFESORT_RKNN_LIB"),
+                                              candidates);
 
     for (int i = 0; i < candidate_count; i++) {
         rknn_engine_t *e = calloc(1, sizeof(*e));
@@ -511,7 +597,8 @@ int rknn_engine_open(rknn_engine_t **engine, const char *model_path)
             free(e);
             continue;
         }
-        if (query_model_attrs(e) != 0) {
+        if (query_model_attrs(e) != 0 || prepare_io(e) != 0) {
+            release_io(e);
             e->destroy(e->ctx);
             dlclose(e->lib);
             free(e);
@@ -529,101 +616,92 @@ int rknn_engine_open(rknn_engine_t **engine, const char *model_path)
     return -1;
 }
 
-int rknn_engine_run(rknn_engine_t *e, const uint8_t *rgb, int width, int height,
-                    yolo26_detection_t *out, int max_out)
+int rknn_engine_run_timed(rknn_engine_t *e, const uint8_t *rgb,
+                          int width, int height,
+                          yolo26_detection_t *out, int max_out,
+                          uint64_t *infer_ns, uint64_t *post_ns)
 {
-    rknn_tensor_mem *in_mem = NULL;
-    rknn_tensor_mem *out_mems[6] = {0};
     const float *heads[6];
     void *bufs[6];
-    float *owned[6] = {0};
-    int ret = -1;
+    uint64_t started;
+    uint64_t inferred;
+    uint64_t finished;
+    int ret;
 
     if (e == NULL || rgb == NULL || width != 640 || height != 640 ||
-        out == NULL || max_out <= 0) {
+        out == NULL || max_out <= 0 || e->in_mem == NULL ||
+        e->in_mem->virt_addr == NULL) {
         return -1;
     }
 
-    in_mem = e->create_mem(e->ctx, e->in_attr.size_with_stride ?
-                           e->in_attr.size_with_stride : e->in_attr.size);
-    if (in_mem == NULL || in_mem->virt_addr == NULL) {
-        log_error("rknn: no pude crear memoria de entrada");
-        goto cleanup;
-    }
-    if (copy_input_rgb(&e->in_attr, in_mem->virt_addr, rgb, width, height) != 0) {
-        goto cleanup;
-    }
-    if (e->set_io_mem(e->ctx, in_mem, &e->in_attr) != 0) {
-        log_error("rknn: rknn_set_io_mem de entrada fallo");
-        goto cleanup;
+    if (copy_input_rgb(&e->in_attr, e->in_mem->virt_addr,
+                       rgb, width, height) != 0) {
+        return -1;
     }
 
-    for (int i = 0; i < 6; i++) {
-        const uint32_t size = e->out_attrs[i].size_with_stride ?
-                              e->out_attrs[i].size_with_stride :
-                              e->out_attrs[i].size;
-        out_mems[i] = e->create_mem(e->ctx, size);
-        if (out_mems[i] == NULL || out_mems[i]->virt_addr == NULL) {
-            log_error("rknn: no pude crear memoria de salida %d", i);
-            goto cleanup;
-        }
-        if (e->set_io_mem(e->ctx, out_mems[i], &e->out_attrs[i]) != 0) {
-            log_error("rknn: rknn_set_io_mem de salida %d fallo", i);
-            goto cleanup;
-        }
-    }
-
+    started = cafesort_now_ns();
     if (e->run(e->ctx, NULL) != 0) {
         log_error("rknn: rknn_run fallo");
-        goto cleanup;
+        return -1;
     }
+    inferred = cafesort_now_ns();
 
     for (int i = 0; i < 6; i++) {
-        owned[i] = malloc((size_t)e->out_attrs[i].n_elems * sizeof(float));
-        if (owned[i] == NULL) {
-            log_error("rknn: sin memoria para de-cuantizar la salida %d", i);
-            goto cleanup;
+        if (e->out_mems[i] == NULL || e->out_mems[i]->virt_addr == NULL ||
+            e->out_floats[i] == NULL) {
+            log_error("rknn: memoria persistente de salida %d no lista", i);
+            return -1;
         }
-        if (native_to_nchw_float(&e->out_attrs[i], out_mems[i]->virt_addr,
-                                 owned[i]) != 0) {
-            goto cleanup;
+        if (native_to_nchw_float(&e->out_attrs[i], e->out_mems[i]->virt_addr,
+                                 e->out_floats[i]) != 0) {
+            return -1;
         }
-        bufs[i] = owned[i];
+        bufs[i] = e->out_floats[i];
     }
 
     if (map_heads(e->out_attrs, bufs, 6, heads) != 0) {
-        goto cleanup;
+        return -1;
     }
 
     if (e->dump_dir[0] != '\0' && dump_outputs(e, heads) != 0) {
-        goto cleanup;
+        return -1;
     }
 
     ret = yolo26_post(heads, out, max_out);
+    finished = cafesort_now_ns();
 
-cleanup:
-    for (int i = 0; i < 6; i++) {
-        if (out_mems[i] != NULL && e->destroy_mem != NULL) {
-            e->destroy_mem(e->ctx, out_mems[i]);
-        }
+    if (infer_ns != NULL) {
+        *infer_ns = inferred >= started ? inferred - started : 0;
     }
-    if (in_mem != NULL && e->destroy_mem != NULL) {
-        e->destroy_mem(e->ctx, in_mem);
-    }
-    for (int i = 0; i < 6; i++) {
-        free(owned[i]);
+    if (post_ns != NULL) {
+        *post_ns = finished >= inferred ? finished - inferred : 0;
     }
     return ret;
 }
 
+int rknn_engine_run(rknn_engine_t *e, const uint8_t *rgb, int width, int height,
+                    yolo26_detection_t *out, int max_out)
+{
+    return rknn_engine_run_timed(e, rgb, width, height, out, max_out,
+                                 NULL, NULL);
+}
+
 void rknn_engine_close(rknn_engine_t *e)
 {
+    int mems;
+    int ctx = 0;
+
     if (e == NULL) {
         return;
     }
+    mems = release_io(e);
     if (e->ctx != 0 && e->destroy != NULL) {
         e->destroy(e->ctx);
+        e->ctx = 0;
+        ctx = 1;
     }
+    log_info("rknn: close mems=%d ctx=%d fds=%d",
+             mems, ctx, count_open_fds());
     if (e->lib != NULL) {
         dlclose(e->lib);
     }

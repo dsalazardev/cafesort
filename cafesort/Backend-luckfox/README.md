@@ -46,7 +46,7 @@ engine usa zero-copy: `rknn_create_mem` + `rknn_set_io_mem`,
 - `third_party/stb_image.h`: commit `6b5799bae8a1fe3792691ef4b72ae26434c3e799`,
   278.442 B, sha256 `dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020`.
 - Runtime en placa: `librknnmrt.so` 2.3.2. La busqueda es
-  `CAFESORT_RKNN_LIB` -> `/oem/usr/lib` -> `/root/project/lib`.
+  `CAFESORT_RKNN_LIB` -> `/root/project/lib` -> `/oem/usr/lib`.
 - Modelo: `assets/luckfox_rv1106/yolo26n-cafe-rv1106.rknn` (no se mueve).
 
 ## Build ARM (WSL)
@@ -122,6 +122,76 @@ Antes de `rknn_init` se revisaron `free -m` (181 MB totales, ~127 MB libres),
 `cat /sys/kernel/debug/dma_buf/bufinfo` (un objeto de 12 KB). El smoke no abre
 red ni GPIO.
 
+## Ingesta TCP y modo `serve` (FW-03)
+
+El modo continuo escucha en TCP 5000, una conexion a la vez, con este framing
+big-endian:
+
+```text
+uint32_be length | uint8 version=1 | uint64_be frame_id | uint64_be ts_ms | JPEG
+length = 17 + jpeg_len
+```
+
+Ejemplo con el fixture de 48.537 B: `length = 48.554` (`0x0000BDAA`) y
+`4 + 48.554 = 48.558` bytes en el cable. El maximo es 512 KiB de JPEG, es decir
+`length <= 524.305`. Se rechazan versiones distintas de 1 y longitudes fuera de
+rango; una conexion con un frame incompleto se cierra a los 2 s desde el inicio
+del frame, aunque lleguen bytes sueltos.
+
+```bash
+./cafesort serve --model models/yolo26n-cafe-rv1106.rknn --port 5000 \
+  [--frames N] [--dump-dir dump] [--json]
+```
+
+El receptor y la inferencia son dos hilos con stacks de 64 KiB y 256 KiB. Hay
+un frame en vuelo y uno pendiente; si llega otro, se descarta el pendiente mas
+viejo y se incrementa `dropped_old`. La memoria RKNN se crea una vez y el lazo
+no hace `malloc`; las metricas usan `CLOCK_MONOTONIC` y se emiten por frame en
+texto o JSON (`frame_id`, `ts_ms`, detecciones, decode/infer/post/total).
+
+Contadores de frame: `received`, `processed`, `dropped_old`,
+`invalid_version`, `invalid_length`, `invalid_jpeg`, `frame_gap`, `in_flight`
+(en vuelo o pendiente). Contadores de conexion: `accepted`, `closed` (cliente o
+error, sin timeouts), `timeouts`, `active`.
+
+Host verificado: `test_server` cubre 10 frames loopback, dos clientes y goteo
+lento; `test_integration` procesa 100 + 1.000 frames con RSS estable;
+`test_serve` procesa 100 frames con stub de RKNN (create=1, set=6, run=100,
+close=1, malloc=0); `test_close` y `cafesort_tests_asan` verifican 21 ciclos
+open/close con runtime falso (mems=21x7, ctx=21x1). El generador esta en
+`tools/frame_gen.py`.
+
+### Medición en placa (2026-11-29)
+
+Modelo `yolo26n-cafe-rv1106.rknn`, runtime 2.3.2, `serve --json`, 1.000 frames
+enviados a 10 fps durante 100,8 s:
+
+| Métrica | Valor |
+|---|---:|
+| `received` / `processed` / `dropped_old` | 1.000 / 335 / 665 |
+| `frame_gap` / `in_flight` | 0 / 0 |
+| `accepted` / `closed` / `timeouts` / `active` | 1 / 1 / 0 / 0 |
+| RSS inicial / máximo / final | 5.248 / 6.236 / 5.496 KB |
+| RSS final - inicial | +248 KB |
+
+Latencias por frame procesado (335 muestras):
+
+| Etapa | p50 | p95 |
+|---|---:|---:|
+| decode | 116,4 ms | 116,6 ms |
+| inferencia | 99,1 ms | 99,5 ms |
+| postproceso | 9,46 ms | 27,1 ms |
+| total | 226,6 ms | 244,5 ms |
+
+La placa procesó 335 de 1.000 frames a 10 fps; el resto se descartó por
+drop-oldest y `frame_gap=0`. Es una medición de esta corrida, no una promesa de
+FPS.
+
+Ráfaga de 200 frames (`--fps 0`, 1,99 s de envío): `received=200`,
+`processed=7`, `dropped_old=193`, `frame_gap=0`, `counters_ok=true`. Confirma
+que drop-oldest se activa bajo carga y que los IDs no se reinterpretan como
+saltos de red.
+
 ## Volcado (`--dump-dir`)
 
 - `head_cv2.0.bin`, `head_cv3.0.bin`: 25.600 float32 NCHW `[4,80,80]`.
@@ -134,9 +204,19 @@ red ni GPIO.
 
 ## Estado
 
-- Build ARM, tests host, smoke en placa y equivalencia C/tail: verificados.
+- Build ARM, tests host, smoke en placa y equivalencia C/tail de FW-02:
+  verificados.
+- FW-03 implementado y verificado en host: parser/cola/servidor, 1.100 frames
+  con RSS 2.776 -> 3.240 KB y arena JPEG con pico de 1.882.528 B.
+- `serve` en placa: 1.000 frames a 10 fps, 335 procesados / 665 descartados;
+  repeticion con `rc=0`: 334 / 666. Rafaga de 200: 7 procesados / 193
+  descartados, `frame_gap=0`.
 - Carga RKNN con runtime 2.3.2: verificada; el runtime de `/oem` falla.
-- Precision/FPS: **no medidos**; un fixture de train no valida precision.
+- El `serve` de placa procesa ~3,3 frames/s en esta carga; no se promete FPS ni
+  latencia de placa. La tabla p50/p95 esta arriba.
+- Cierre en placa: `[INFO] rknn: close mems=7 ctx=1 fds=4`, con resumen
+  5/5 `counters_ok=true`; `test_close` y ASan pasan en host.
+- Precision: **no medida**; un fixture de train no valida precision.
 - `model_manifest.json` mantiene `not_hardware_validated: true`.
 
 Alcance del smoke: valida el pipeline (JPEG → NPU → postproceso), no la

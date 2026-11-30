@@ -8,4 +8,8 @@
 int jpeg_decode_rgb(const uint8_t *jpeg, size_t jpeg_len,
                     uint8_t *out, size_t out_cap);
 
+/* Peak and current use of the static stb_image arena. */
+size_t jpeg_decode_arena_peak(void);
+void jpeg_decode_arena_reset_stats(void);
+
 #endif
