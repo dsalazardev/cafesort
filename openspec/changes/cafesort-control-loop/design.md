@@ -52,9 +52,13 @@ Se asumen MG90S y SG90 de 180°. `io --test` aplica 1,0 ms, 1,5 ms y 2,0 ms; si 
 
 Un solo hilo `pwm` genera 50 Hz con `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)`. En cada periodo de 20 ms emite dos pulsos secuenciales (servo maduro y servo rechazo), de 1,0-2,0 ms; el resto del periodo queda idle. Objetivo de jitter **≤20 µs**; criterio de aceptación para compuertas **p95 ≤50 µs**; por debajo de eso el temblor es invisible y 20 µs se persigue solo si el MVP funciona. Sin osciloscopio se mide con un jumper de loopback: salida PWM a GPIO de entrada IR 55 (IR desconectado), timestamp de flanco en el hilo de control y diferencia contra el periodo absoluto; se registran p50/p95/máx. Si el jitter supera 50 µs, se detiene la fase y se evalúa PCA9685; no se acepta “se ve estable”.
 
+**Revisión 2026-11-30 (observado en placa):** con pulsos continuos, el jitter del PWM por software hacía que el SG90 "buscara" sin parar en reposo. En `run`, cada servo recibe pulsos solo durante **700 ms** tras cada orden (≈180 ms de recorrido + 300 ms de dwell + margen); después la señal queda en bajo y el servo conserva la posición por la fricción del tren de engranajes (sin carga en la compuerta). `io --test` y `pwm_spike` siguen con pulsos continuos. Esto no sustituye la medición de 0.3.
+
 ### D3. Correlación frame↔grano
 
-En el flanco IR se toma el frame más reciente de la cola de FW-03. La edad se mide con `CLOCK_MONOTONIC`: `now_ns - slot.recv_ns`. Se acepta **≤250 ms**; si es mayor, el grano se descarta, se incrementa `stale_frame` y **no se actúa** con la clase del grano anterior. No hay canal inverso: el PC envía en continuo, el drop-oldest deja el frame más nuevo y la separación de 1,2-1,5 s permite que el frame de 227 ms corresponda al grano que llega; el timestamp y `frame_id` se guardan en la traza. La decisión de 250 ms se verifica provocando un frame viejo y comprobando que la compuerta no se mueve.
+En el flanco IR se toma el frame más reciente de la cola de FW-03. La edad se mide con `CLOCK_MONOTONIC`: `now_ns - slot.recv_ns`. Se acepta **≤550 ms** (`frame_max_age_ms`); si es mayor, el grano se descarta, se incrementa `stale_frame` y **no se actúa** con la clase del grano anterior. No hay canal inverso: el PC envía en continuo, el drop-oldest deja el frame más nuevo y la separación de 1,2-1,5 s permite que el frame de 227 ms corresponda al grano que llega; el timestamp y `frame_id` se guardan en la traza. La edad se verifica provocando un frame viejo y comprobando que la compuerta no se mueve.
+
+**Revisión 2026-11-30 (medido en placa):** la edad se cuenta desde `recv_ns`, antes del decode; el pipeline real (decode ~120 ms + inferencia ~99 ms + post 9-30 ms) deja el frame publicado con **≥255 ms** de edad y, a ~4 fps, entre 255 y 500 ms en el flanco IR. Con 250 ms se descartaba el 100 % de los granos (`c8_noframe`: 7/7 `stale_frame`). Decisión del dueño: **550 ms** = pipeline + un intervalo entre frames + margen. A 0,10 m/s el grano avanza 5,5 cm en ese tiempo; con separación de 12-15 cm la correlación sigue sin ambigüedad. Bajar la latencia del decode permitiría volver a un límite menor.
 
 ### D4. Retardo IR→compuerta
 
@@ -62,11 +66,13 @@ Fórmula: `delay = (10 cm − v · t_reaction) / v`, con `v=0,10 m/s` y `t_react
 
 ### D5. Dos compuertas
 
-Orden físico: **rechazo primero, maduro después**. La compuerta de rechazo (SG90) desvía `negro`; la de maduro (MG90S) desvía `maduro`; `pinton` y `verde` pasan ambas. Recorrido de 90°: 1,0 ms cerrado, 2,0 ms abierto; transición ~180 ms; dwell mínimo 300 ms. Si un segundo grano llega antes de que la compuerta esté cerrada, se marca `gate_conflict`, se descarta el grano y se cuenta; no se intenta adivinar el destino. Si ocurren 3 conflictos en 30 s, se para el motor, servos a neutro y FAULT. La separación de 12-15 cm (1,2-1,5 s) deja margen suficiente.
+Orden físico: **rechazo primero, maduro después**. La compuerta de rechazo (SG90) desvía `negro`; la de maduro (MG90S) desvía `maduro`; `pinton` y `verde` pasan ambas. Recorrido de 90°: 1,0 ms cerrado, 2,0 ms abierto; transición ~180 ms; dwell mínimo 300 ms. **Revisión 2026-11-30 (placa):** las paletas están montadas con el reposo en 1,5 ms (posición de arranque y de FAULT); con cerrado = 1,0 ms no volvían a su lugar tras actuar. En `/root/project/cafesort.conf` queda `servo_closed_us=1500` (recorrido 1,5→2,0 ms ≈45°); si no alcanza para desviar, se recoloca el brazo del servo para que el reposo sea 1,0 ms y se restituye el default. Si un segundo grano llega antes de que la compuerta esté cerrada, se marca `gate_conflict`, se descarta el grano y se cuenta; no se intenta adivinar el destino. Si ocurren 3 conflictos en 30 s, se para el motor, servos a neutro y FAULT. La separación de 12-15 cm (1,2-1,5 s) deja margen suficiente.
 
 ### D6. Motor
 
 NEMA17 con A4988 en **1/8 de micropaso** (1600 pasos/rev) y polea GT2 de 40 dientes (80 mm/rev): a 0,10 m/s son 1,25 rev/s = **2000 pasos/s**, por debajo de 2,5 kHz. Rampa de aceleración 2000 pasos/s² (0→2000 en 1 s), deceleración igual. `EN` queda puenteado a GND; en FAULT el firmware deja STEP bajo, DIR sin cambios y servos a neutro, con torque de retención y corte manual de VMOT. Watchdog de progreso por **cadencia de pulsos STEP**: si no hay flanco de STEP dentro de 500 ms en RUN, se para y se marca `motor_stall`.
+
+**Revisión 2026-11-30 (medido en placa):** el tick de 2 kHz con 1 STEP máximo por tick perdía el 17 % del ritmo (2000→1665); se permite recuperar hasta 2 STEP por tick y el banco da 18.998/19.000 pasos en 10 s. En el banco la banda avanza a 2000 pasos/s, pero **dentro de `run` 2000 pasos/s no mueve la banda** (vibra en sitio) con Vref 0,32 V; 500, 1000 y 1500 sí avanzan. Velocidad operativa elegida por el dueño: **0,0125 m/s = 250 pasos/s** (`belt_speed_m_s=0.0125`; 1000 y 500 pasos/s le parecieron demasiado rápidas). Retardo IR→compuerta (10 cm − 1,25 cm/s·0,5 s)/1,25 cm/s = 7,5 s; con separación de 12 cm, un grano cada 9,6 s. Límite inferior práctico: un grano de 1,5 cm tapa el IR 1,2 s a esta velocidad; por debajo de ~0,0075 m/s superaría los 2 s y dispararía `IR activo >2s`. Volver a 0,10 m/s exige subir Vref de forma controlada (sin exceder la corriente nominal del motor) y repetir B7.
 
 ### D7. HX711
 
@@ -103,7 +109,7 @@ Total de stacks: 640 KiB. No hay `malloc` en el lazo: buffers, colas, configurac
 | Condición | Detección | Acción |
 |---|---|---|
 | Sin frame >500 ms | `now - last_frame_ns` | FAULT: STEP bajo, DIR sin cambios, servos neutro, LED rojo, buzzer; torque retenido y corte manual de VMOT |
-| Frame viejo en IR (>250 ms) | edad en el flanco | descartar grano, `stale_frame++`, no actuar |
+| Frame viejo en IR (>550 ms) | edad en el flanco | descartar grano, `stale_frame++`, no actuar |
 | Sin IR >2 s en RUN | temporizador | FAULT: STEP bajo, servos neutro |
 | Servo fuera de rango | `io --test`/FSM | FAULT, STEP bajo, servos neutro |
 | Motor sin progreso 500 ms | cadencia de STEP | FAULT, STEP bajo, DIR sin cambios, torque retenido |
@@ -125,7 +131,7 @@ belt_speed_m_s=0.10
 grain_spacing_cm=12
 ir_to_gate_cm=10
 reaction_ms=500
-frame_max_age_ms=250
+frame_max_age_ms=550
 cell_offset_cm=8
 weight_ema_tau_s=5
 hx711_rate_sps=80
@@ -164,7 +170,7 @@ Si falta una clave se usa el default; si está corrupta o fuera de rango, el pro
 - **EN a GND** → el driver conserva torque de retención en FAULT; el corte real de VMOT es manual. Limitación documentada.
 - **Pin 16 resuelto** → `GPIO1_C3` (GPIO51); `GPIO65` es el pin 25 y se verificó con LED. No hay pin 16 ambiguo.
 - **Jitter >50 µs** → se detiene la fase y se evalúa PCA9685; no se ignora. 20 µs es objetivo, no puerta.
-- **Frame de 227 ms y grano cada 1,2-1,5 s** → 250 ms es aceptable, pero se mide con `stale_frame` y traza.
+- **Pipeline de ~255 ms y grano cada 1,2-1,5 s** → 550 ms (medido; 250 ms descartaba todo); se mide con `stale_frame` y traza.
 - **Dos compuertas con granos solapados** → descartar y contar `gate_conflict`; 3 en 30 s → FAULT.
 - **HX711 con celda de 5 kg** → solo registro; no se usa para clasificar; si el ruido tapa la joroba, `weight_g=null`.
 - **DHT22 bit-bang** → baja prioridad y timeout; nunca bloquea el control.

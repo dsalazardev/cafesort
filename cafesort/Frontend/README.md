@@ -43,6 +43,8 @@ al mismo origen.
   `x/y/w/h` y `source_w/source_h` de `/api/v1/capture/roi`.
 - Etiqueta **dinámica** `"ventana 8-22 cm · recorte {crop_cm} cm"`; nunca una
   etiqueta fija que contradiga el span real del recorte.
+- La etiqueta de cámara muestra `source`, `fps_processed` y, si
+  `latency_ms > 250`, el aviso `latencia alta: solo visualización`.
 - Badge de aptitud: `apto` solo si `apt_geometry=true` y
   `apt_performance=passed`; con `pending` o `failed` muestra “no apto” y no se
   presenta como clasificación válida.

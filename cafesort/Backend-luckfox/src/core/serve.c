@@ -219,6 +219,16 @@ static void *inference_thread(void *arg)
 
         finished = cafesort_now_ns();
         if (ctx->latest != NULL) {
+            cafesort_latest_meta_t meta;
+            frame_queue_stats_t qstats;
+            cafesort_latest_stats_t lstats;
+
+            memset(&meta, 0, sizeof(meta));
+            meta.class_id = -1;
+            meta.decode_ms = (float)((double)(decode_done - decode_start) / 1e6);
+            meta.infer_ms = (float)((double)infer_ns / 1e6);
+            meta.post_ms = (float)((double)post_ns / 1e6);
+            meta.total_ms = (float)((double)(finished - slot->recv_ns) / 1e6);
             if (detections > 0) {
                 int best = 0;
                 for (int i = 1; i < detections; i++) {
@@ -226,14 +236,26 @@ static void *inference_thread(void *arg)
                         best = i;
                     }
                 }
-                cafesort_latest_set(
+                meta.class_id = ctx->detections[best].class_id;
+                meta.bbox[0] = ctx->detections[best].x1;
+                meta.bbox[1] = ctx->detections[best].y1;
+                meta.bbox[2] = ctx->detections[best].x2;
+                meta.bbox[3] = ctx->detections[best].y2;
+                cafesort_latest_set_ex(
                     ctx->latest, slot->frame_id, slot->recv_ns,
                     yolo26_class_names[ctx->detections[best].class_id],
-                    ctx->detections[best].score, 1);
+                    ctx->detections[best].score, 1, &meta);
             } else {
-                cafesort_latest_set(ctx->latest, slot->frame_id, slot->recv_ns,
-                                    NULL, 0.0f, 0);
+                cafesort_latest_set_ex(ctx->latest, slot->frame_id,
+                                       slot->recv_ns, NULL, 0.0f, 0, &meta);
             }
+            frame_queue_get_stats(&ctx->queue, &qstats);
+            lstats.received = qstats.received;
+            lstats.processed = qstats.processed + 1; /* este frame */
+            lstats.dropped_old = qstats.dropped_old;
+            lstats.invalid = qstats.invalid_version + qstats.invalid_length +
+                             qstats.invalid_jpeg;
+            cafesort_latest_set_stats(ctx->latest, &lstats);
         }
         print_frame(ctx, slot, detections, decode_done - decode_start,
                     infer_ns, post_ns, finished - slot->recv_ns);

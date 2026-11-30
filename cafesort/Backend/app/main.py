@@ -9,7 +9,12 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 
 from .capture import CaptureService
 from .db import default_db_path, init_db, open_db
@@ -426,6 +431,18 @@ def create_app(
                 "reasons": ["capture_disabled"],
             }
         return capture.roi_status()
+
+    @app.get("/api/v1/capture/raw.jpg")
+    def capture_raw(request: Request) -> Response:
+        capture = request.app.state.capture
+        jpeg = capture.latest_raw_jpeg() if capture is not None else None
+        if jpeg is None:
+            raise HTTPException(status_code=503, detail="camera unavailable")
+        return Response(
+            content=jpeg,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/video")
     def video(

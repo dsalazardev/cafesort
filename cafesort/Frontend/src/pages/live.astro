@@ -99,6 +99,9 @@ import { API_BASE } from "../lib/api";
     apt_geometry: boolean;
     apt_performance: string;
     last_error: string | null;
+    source?: string;
+    fps_processed?: number;
+    latency_ms?: number;
   }
 
   interface CaptureRoi {
@@ -124,8 +127,11 @@ import { API_BASE } from "../lib/api";
     bean_px_typical: number;
     fps_capture: number;
     fps_processed: number;
+    latency_ms?: number;
     fourcc: string;
     usb_port: string;
+    source?: string;
+    source_value?: string;
     reasons: string[];
   }
 
@@ -311,10 +317,14 @@ import { API_BASE } from "../lib/api";
       const status = await fetchJson<CameraStatus>("/api/v1/camera/status");
       const wasAvailable = cameraWasAvailable;
       cameraWasAvailable = status.available;
+      const fps = Number(status.fps_processed ?? 0).toFixed(1);
+      const source = status.source ?? "camera";
+      const latency = Number(status.latency_ms ?? 0);
+      const latencyNote = latency > 250 ? " · latencia alta: solo visualización" : "";
       setText(
         "camera-label",
         status.available
-          ? `${status.mode} · ${status.width}×${status.height}`
+          ? `${source} · ${status.mode} · ${status.width}×${status.height} · ${fps} fps${latencyNote}`
           : "sin cámara",
       );
       showCameraBanner(!status.available);

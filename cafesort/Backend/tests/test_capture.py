@@ -18,6 +18,7 @@ from app.capture import (
     FRAME_POST_LENGTH,
     FRAME_VERSION,
     CaptureService,
+    MjpegHttpCapture,
     _letterbox,
     _mode_for_size,
 )
@@ -590,3 +591,192 @@ def test_api_aptitudes_requires_both(
         assert roi["macro_f1"] == 0.70
         assert roi["apt"] is True
 
+
+def test_camera_source_parsing(tmp_path: Path) -> None:
+    brio = CaptureService(
+        camera_source="2", tcp_enabled=False, frames_dir=tmp_path / "frames"
+    )
+    assert brio._camera_mode == "brio"
+    assert brio._capture_index == 2
+
+    droidcam = CaptureService(
+        camera_source="droidcam", tcp_enabled=False, frames_dir=tmp_path / "frames"
+    )
+    assert droidcam._camera_mode == "droidcam"
+    assert droidcam._camera_device_name == "DroidCam"
+
+    url = CaptureService(
+        camera_source="http://192.168.137.50:4747/video",
+        tcp_enabled=False,
+        frames_dir=tmp_path / "frames",
+    )
+    assert url._camera_mode == "url"
+    assert url._camera_url == "http://192.168.137.50:4747/video"
+
+
+def test_camera_url_opens_and_keeps_crop(tmp_path: Path) -> None:
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path not in {"/video", "/mjpegfeed"}:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.end_headers()
+            for index in range(80):
+                image = np.full((720, 1280, 3), 70, dtype=np.uint8)
+                cv2.rectangle(image, (480, 0), (800, 720), (0, 180, 0), -1)
+                cv2.circle(image, (120 + index * 4, 360), 24, (20, 20, 20), -1)
+                ok, encoded = cv2.imencode(
+                    ".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+                )
+                if not ok:
+                    break
+                payload = encoded.tobytes()
+                try:
+                    self.wfile.write(
+                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(payload)).encode("ascii")
+                        + b"\r\n\r\n"
+                        + payload
+                        + b"\r\n"
+                    )
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                time.sleep(1.0 / 15.0)
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/video"
+    service = CaptureService(
+        camera_source=url, tcp_enabled=False, frames_dir=tmp_path / "frames"
+    )
+    service.start()
+    try:
+        wait_until(lambda: service.available, 15.0)
+        wait_until(lambda: (service.latest_frame_id() or 0) >= 3, 10.0)
+        status = service.status()
+        assert status["source"] == "url"
+        assert status["available"] is True
+        assert status["latency_ms"] >= 0
+        roi = service.roi_status()
+        assert roi["source"] == "url"
+        assert roi["w"] == 640 and roi["h"] == 640
+        assert roi["source_w"] >= 1280
+        assert roi["source_h"] >= 720
+    finally:
+        service.stop()
+        server.shutdown()
+        server.server_close()
+
+
+def test_camera_url_failure_falls_back_to_brio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = CaptureService(
+        camera_source="http://127.0.0.1:1/video",
+        tcp_enabled=False,
+        frames_dir=tmp_path / "frames",
+    )
+    monkeypatch.setattr(service, "_open_camera_url", lambda *args: False)
+
+    def fake_brio(*args: object, **kwargs: object) -> bool:
+        service._active_source = "brio"
+        return True
+
+    monkeypatch.setattr(service, "_open_camera_brio", fake_brio)
+    assert service._open_camera() is True
+    assert service._active_source == "brio"
+    assert service._fallback_since > 0.0
+
+
+
+
+def _serve_droidcam_style(frames: int, with_length: bool):
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path != "/video":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header(
+                "Content-Type", "multipart/x-mixed-replace;boundary=--dcmjpeg"
+            )
+            self.end_headers()
+            for index in range(frames):
+                image = np.full((720, 1280, 3), 60 + index % 100, dtype=np.uint8)
+                ok, encoded = cv2.imencode(".jpg", image)
+                assert ok
+                payload = encoded.tobytes()
+                header = b"--dcmjpeg\r\nContent-Type: image/jpeg\r\n"
+                if with_length:
+                    header += b"Content-Length: " + str(len(payload)).encode() + b"\r\n"
+                try:
+                    self.wfile.write(header + b"\r\n" + payload + b"\r\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    break
+                time.sleep(1.0 / 25.0)
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@pytest.mark.parametrize("with_length", [False, True])
+def test_mjpeg_http_reader_droidcam_boundary(with_length: bool) -> None:
+    server = _serve_droidcam_style(60, with_length)
+    reader = MjpegHttpCapture(
+        f"http://127.0.0.1:{server.server_port}/video", timeout=2.0
+    )
+    try:
+        assert reader.open() is True
+        assert reader.isOpened()
+        means = []
+        for _ in range(10):
+            ok, frame = reader.read()
+            assert ok and frame is not None
+            assert frame.shape == (720, 1280, 3)
+            means.append(round(float(frame.mean())))
+        # Solo el frame mas reciente: nunca se repite el mismo dos veces.
+        assert len(set(means)) == len(means)
+        assert reader.measured_fps() > 5.0
+        assert reader.get(cv2.CAP_PROP_FOURCC) == float(
+            cv2.VideoWriter_fourcc(*"MJPG")
+        )
+    finally:
+        reader.release()
+        server.shutdown()
+        server.server_close()
+
+
+def test_mjpeg_http_reader_rejects_non_mjpeg() -> None:
+    reader = MjpegHttpCapture("http://127.0.0.1:1/video", timeout=0.5)
+    assert reader.open() is False
+    assert reader.error
+
+
+def test_video_503_when_no_source_and_api_healthy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CAFESORT_DB_PATH", str(tmp_path / "t.db"))
+    service = CaptureService(
+        camera_source="http://127.0.0.1:1/video",
+        tcp_enabled=False,
+        frames_dir=tmp_path / "frames",
+    )
+    monkeypatch.setattr(service, "_open_camera_brio", lambda *a, **k: False)
+    assert service._open_camera() is False
+    assert service.available is False

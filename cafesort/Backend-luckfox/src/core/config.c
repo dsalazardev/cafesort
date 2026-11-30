@@ -33,7 +33,7 @@ void cafesort_config_defaults(cafesort_config_t *cfg)
     cfg->grain_spacing_cm = 12.0;
     cfg->ir_to_gate_cm = 10.0;
     cfg->reaction_ms = 500;
-    cfg->frame_max_age_ms = 250;
+    cfg->frame_max_age_ms = 550;
     cfg->cell_offset_cm = 8.0;
     cfg->weight_ema_tau_s = 5.0;
     cfg->hx711_rate_sps = 80;
@@ -58,6 +58,17 @@ void cafesort_config_defaults(cafesort_config_t *cfg)
     cfg->pin_led_verde = 64;
     cfg->pin_led_amarillo = 65;
     cfg->pin_led_rojo = 70;
+    cfg->trigger_camera = 0;
+    cfg->camera_trigger_frames = 3;
+    cfg->camera_trigger_score = 0.5;
+    cfg->camera_trigger_rearm_ms = 5000;
+    cfg->camera_trigger_delay_ms = 0;
+    cfg->telemetry_enabled = 1;
+    snprintf(cfg->telemetry_host, sizeof(cfg->telemetry_host), "%s",
+             "192.168.137.1");
+    cfg->telemetry_port = 8000;
+    cfg->telemetry_period_ms = 5000;
+    cfg->telemetry_queue = 64;
     cfg->pin_buzzer = 48;
 }
 
@@ -115,6 +126,35 @@ static int parse_port(const char *value, uint16_t *out)
     return 0;
 }
 
+/* IPv4 con puntos, 4 octetos 0..255; sin DNS (la placa no resuelve nombres). */
+static int parse_ipv4(const char *value, char *out, size_t out_size)
+{
+    int octets = 0;
+    int current = -1;
+
+    if (strlen(value) >= out_size) {
+        return -1;
+    }
+    for (const char *p = value;; p++) {
+        if (*p >= '0' && *p <= '9') {
+            current = (current < 0 ? 0 : current) * 10 + (*p - '0');
+            if (current > 255) return -1;
+        } else if (*p == '.' || *p == '\0') {
+            if (current < 0) return -1;
+            octets++;
+            current = -1;
+            if (*p == '\0') break;
+        } else {
+            return -1;
+        }
+    }
+    if (octets != 4) {
+        return -1;
+    }
+    snprintf(out, out_size, "%s", value);
+    return 0;
+}
+
 static int apply(cafesort_config_t *cfg, const char *key, const char *value)
 {
     if (strcmp(key, "port") == 0) return parse_port(value, &cfg->port);
@@ -131,6 +171,12 @@ static int apply(cafesort_config_t *cfg, const char *key, const char *value)
     if (strcmp(key, "accel_steps_s2") == 0) return parse_int(value, &cfg->accel_steps_s2);
     if (strcmp(key, "servo_open_us") == 0) return parse_int(value, &cfg->servo_open_us);
     if (strcmp(key, "servo_closed_us") == 0) return parse_int(value, &cfg->servo_closed_us);
+    if (strcmp(key, "servo_maduro_open_us") == 0) return parse_int(value, &cfg->servo_maduro_open_us);
+    if (strcmp(key, "servo_maduro_closed_us") == 0) return parse_int(value, &cfg->servo_maduro_closed_us);
+    if (strcmp(key, "servo_negro_open_us") == 0) return parse_int(value, &cfg->servo_negro_open_us);
+    if (strcmp(key, "servo_negro_closed_us") == 0) return parse_int(value, &cfg->servo_negro_closed_us);
+    if (strcmp(key, "servo_rechazo_open_us") == 0) return parse_int(value, &cfg->servo_negro_open_us);
+    if (strcmp(key, "servo_rechazo_closed_us") == 0) return parse_int(value, &cfg->servo_negro_closed_us);
     if (strcmp(key, "gate_dwell_ms") == 0) return parse_int(value, &cfg->gate_dwell_ms);
     if (strcmp(key, "watchdog_ms") == 0) return parse_int(value, &cfg->watchdog_ms);
     if (strcmp(key, "fault_hold_max_s") == 0) return parse_int(value, &cfg->fault_hold_max_s);
@@ -161,8 +207,41 @@ static int apply(cafesort_config_t *cfg, const char *key, const char *value)
     if (strcmp(key, "led_amarillo_gpio") == 0) return parse_int(value, &cfg->pin_led_amarillo);
     if (strcmp(key, "led_rojo_gpio") == 0) return parse_int(value, &cfg->pin_led_rojo);
     if (strcmp(key, "buzzer_gpio") == 0) return parse_int(value, &cfg->pin_buzzer);
+    if (strcmp(key, "trigger") == 0) {
+        if (strcmp(value, "ir") == 0) { cfg->trigger_camera = 0; return 0; }
+        if (strcmp(value, "camera") == 0) { cfg->trigger_camera = 1; return 0; }
+        return -1;
+    }
+    if (strcmp(key, "camera_trigger_frames") == 0) return parse_int(value, &cfg->camera_trigger_frames);
+    if (strcmp(key, "camera_trigger_score") == 0) return parse_double(value, &cfg->camera_trigger_score);
+    if (strcmp(key, "camera_trigger_rearm_ms") == 0) return parse_int(value, &cfg->camera_trigger_rearm_ms);
+    if (strcmp(key, "camera_trigger_delay_ms") == 0) return parse_int(value, &cfg->camera_trigger_delay_ms);
+    if (strcmp(key, "telemetry_enabled") == 0) return parse_int(value, &cfg->telemetry_enabled);
+    if (strcmp(key, "telemetry_host") == 0) return parse_ipv4(value, cfg->telemetry_host, sizeof(cfg->telemetry_host));
+    if (strcmp(key, "telemetry_port") == 0) return parse_port(value, &cfg->telemetry_port);
+    if (strcmp(key, "telemetry_period_ms") == 0) return parse_int(value, &cfg->telemetry_period_ms);
+    if (strcmp(key, "telemetry_queue") == 0) return parse_int(value, &cfg->telemetry_queue);
     /* Claves desconocidas se ignoran para permitir configuraciones futuras. */
     return 0;
+}
+
+int cafesort_config_servo_us(const cafesort_config_t *cfg, int servo,
+                             int open)
+{
+    int value;
+
+    if (cfg == NULL) {
+        return 1500;
+    }
+    if (servo == 0) {
+        value = open ? cfg->servo_maduro_open_us : cfg->servo_maduro_closed_us;
+    } else {
+        value = open ? cfg->servo_negro_open_us : cfg->servo_negro_closed_us;
+    }
+    if (value == 0) {
+        value = open ? cfg->servo_open_us : cfg->servo_closed_us;
+    }
+    return value;
 }
 
 static int validate(const cafesort_config_t *cfg, const char *key,
@@ -213,8 +292,26 @@ static int validate(const cafesort_config_t *cfg, const char *key,
     }
     if (cfg->servo_closed_us < 1000 || cfg->servo_closed_us > 2000 ||
         cfg->servo_open_us < 1000 || cfg->servo_open_us > 2000 ||
-        cfg->servo_closed_us >= cfg->servo_open_us) {
+        cfg->servo_closed_us == cfg->servo_open_us) {
         INVALID(1, "servo_closed_us/open_us invalidos");
+    }
+    {
+        const int per_servo[] = {cfg->servo_maduro_open_us,
+                                 cfg->servo_maduro_closed_us,
+                                 cfg->servo_negro_open_us,
+                                 cfg->servo_negro_closed_us};
+        for (int i = 0; i < 4; i++) {
+            if (per_servo[i] != 0 &&
+                (per_servo[i] < 1000 || per_servo[i] > 2000)) {
+                INVALID(1, "servo por compuerta fuera de 1000..2000");
+            }
+        }
+        for (int servo = 0; servo < 2; servo++) {
+            if (cafesort_config_servo_us(cfg, servo, 1) ==
+                cafesort_config_servo_us(cfg, servo, 0)) {
+                INVALID(1, "servo con desvio igual al reposo");
+            }
+        }
     }
     if (cfg->gate_dwell_ms < 50 || cfg->gate_dwell_ms > 5000) {
         INVALID(1, "gate_dwell_ms fuera de 50..5000");
@@ -244,6 +341,27 @@ static int validate(const cafesort_config_t *cfg, const char *key,
         cfg->pin_led_rojo < 0 || cfg->pin_led_rojo > 255 ||
         cfg->pin_buzzer < 0 || cfg->pin_buzzer > 255) {
         INVALID(1, "pin GPIO fuera de 0..255");
+    }
+    if (cfg->camera_trigger_frames < 1 || cfg->camera_trigger_frames > 30) {
+        INVALID(1, "camera_trigger_frames fuera de 1..30");
+    }
+    if (cfg->camera_trigger_score < 0.05 || cfg->camera_trigger_score > 1.0) {
+        INVALID(1, "camera_trigger_score fuera de 0.05..1.0");
+    }
+    if (cfg->camera_trigger_rearm_ms < 500 || cfg->camera_trigger_rearm_ms > 60000) {
+        INVALID(1, "camera_trigger_rearm_ms fuera de 500..60000");
+    }
+    if (cfg->camera_trigger_delay_ms < 0 || cfg->camera_trigger_delay_ms > 30000) {
+        INVALID(1, "camera_trigger_delay_ms fuera de 0..30000");
+    }
+    if (cfg->telemetry_enabled != 0 && cfg->telemetry_enabled != 1) {
+        INVALID(1, "telemetry_enabled debe ser 0 o 1");
+    }
+    if (cfg->telemetry_period_ms < 1000 || cfg->telemetry_period_ms > 60000) {
+        INVALID(1, "telemetry_period_ms fuera de 1000..60000");
+    }
+    if (cfg->telemetry_queue < 1 || cfg->telemetry_queue > 64) {
+        INVALID(1, "telemetry_queue fuera de 1..64");
     }
     if (cfg->pin_step == cfg->pin_dir ||
         cfg->pin_servo_maduro == cfg->pin_servo_negro) {

@@ -17,6 +17,10 @@ static int failures;
 int main(void)
 {
     double speed = 0.0;
+    double early;
+
+    early = cafesort_motor_ramp_next(0.0, 2000.0, 2000.0, 0.0005);
+    CHECK(early > 0.0 && early < 2.0);
 
     for (int i = 0; i < 2000; i++) {
         speed = cafesort_motor_ramp_next(speed, 2000.0, 2000.0, 0.0005);

@@ -19,6 +19,12 @@ typedef struct {
     int accel_steps_s2;
     int servo_open_us;
     int servo_closed_us;
+    /* Por servo (0 = usar servo_open_us/servo_closed_us). Montados en espejo:
+     * "abierto" (desvio) puede ser menor que "cerrado" (reposo/FAULT). */
+    int servo_maduro_open_us;
+    int servo_maduro_closed_us;
+    int servo_negro_open_us;
+    int servo_negro_closed_us;
     int gate_dwell_ms;
     int watchdog_ms;
     int fault_hold_max_s;
@@ -36,9 +42,24 @@ typedef struct {
     int pin_led_amarillo;
     int pin_led_rojo;
     int pin_buzzer;
+    /* Disparo de la decision: 0 = IR (normal), 1 = camara (banco/demo). */
+    int trigger_camera;
+    int camera_trigger_frames;   /* frames nuevos seguidos con deteccion */
+    double camera_trigger_score; /* score minimo */
+    int camera_trigger_rearm_ms; /* re-disparo si el objeto sigue visible */
+    int camera_trigger_delay_ms; /* deteccion -> compuerta */
+    /* FW-06 telemetria (solo `run`). */
+    int telemetry_enabled;
+    char telemetry_host[16];
+    uint16_t telemetry_port;
+    int telemetry_period_ms;
+    int telemetry_queue;
 } cafesort_config_t;
 
 void cafesort_config_defaults(cafesort_config_t *cfg);
+/* Pulso efectivo de un servo (0 = maduro, 1 = negro); open=1 desvio. */
+int cafesort_config_servo_us(const cafesort_config_t *cfg, int servo,
+                             int open);
 /* 0 = ok (missing file uses defaults), -1 = invalid file/value. */
 int cafesort_config_load(const char *path, cafesort_config_t *cfg,
                          char *error, size_t error_size);

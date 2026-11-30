@@ -1,3 +1,5 @@
+#include "core/config.h"
+#include "core/motor.h"
 #include "core/run.h"
 #include "core/sensors.h"
 #include "core/serve.h"
@@ -57,15 +59,17 @@ static void usage(const char *program)
             "  %s serve --model <modelo.rknn> [--port 5000] [--frames N] [--dump-dir <dir>] [--json]\n"
             "  %s run --model <modelo.rknn> [--config <cafesort.conf>] [--trace <csv>]\n"
             "  %s run --inject <maduro|pinton|verde|negro> [--config <cafesort.conf>] [--trace <csv>]\n"
+            "  %s motor --speed <pasos_s> [--seconds <s>] [--accel <pasos_s2>] [--config <cafesort.conf>]\n"
             "  %s io --test\n"
             "  %s sensors --test\n"
             "\n"
             "El frame debe ser JPEG 640x640 RGB. smoke no abre red ni GPIO.\n"
             "serve solo abre TCP 5000 y no toca GPIO ni actuadores.\n"
             "run integra TCP, inferencia y FSM; --inject es solo banco.\n"
+            "motor mueve STEP/DIR con rampa, sin FSM ni servos.\n"
             "io --test prueba servos, LEDs, buzzer e IR; no toca STEP ni FSM.\n"
             "sensors --test lee HX711 y DHT una vez.\n",
-            program, program, program, program, program, program);
+            program, program, program, program, program, program, program);
 }
 
 int main(int argc, char **argv)
@@ -76,6 +80,8 @@ int main(int argc, char **argv)
     const char *config = NULL;
     const char *inject = NULL;
     const char *trace = NULL;
+    int synthetic_ir_ms = 0;
+    cafesort_fault_inject_t fault = CAFESORT_FAULT_INJECT_NONE;
     size_t jpeg_size = 0;
     rknn_engine_t *engine = NULL;
     yolo26_detection_t detections[CAFESORT_MAX_DETECTIONS];
@@ -102,6 +108,67 @@ int main(int argc, char **argv)
         return cafesort_sensors_test();
     }
 
+    if (strcmp(argv[1], "motor") == 0) {
+        cafesort_config_t cfg;
+        char error[256];
+        double speed = 0.0;
+        double seconds = 5.0;
+        double accel = 0.0;
+
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--speed") == 0 && i + 1 < argc) {
+                char *end = NULL;
+                errno = 0;
+                speed = strtod(argv[++i], &end);
+                if (errno != 0 || end == argv[i] || *end != '\0' ||
+                    speed < 1.0 || speed > 2500.0) {
+                    log_error("speed invalida: %s", argv[i]);
+                    return 2;
+                }
+            } else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc) {
+                char *end = NULL;
+                errno = 0;
+                seconds = strtod(argv[++i], &end);
+                if (errno != 0 || end == argv[i] || *end != '\0' ||
+                    seconds < 0.1 || seconds > 60.0) {
+                    log_error("seconds invalido: %s", argv[i]);
+                    return 2;
+                }
+            } else if (strcmp(argv[i], "--accel") == 0 && i + 1 < argc) {
+                char *end = NULL;
+                errno = 0;
+                accel = strtod(argv[++i], &end);
+                if (errno != 0 || end == argv[i] || *end != '\0' ||
+                    accel < 100.0 || accel > 100000.0) {
+                    log_error("accel invalida: %s", argv[i]);
+                    return 2;
+                }
+            } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
+                config = argv[++i];
+            } else {
+                log_error("argumento desconocido: %s", argv[i]);
+                usage(argv[0]);
+                return 2;
+            }
+        }
+        if (speed <= 0.0) {
+            usage(argv[0]);
+            return 2;
+        }
+        cafesort_config_defaults(&cfg);
+        if (cafesort_config_load(config != NULL ? config
+                                                : "/root/project/cafesort.conf",
+                                 &cfg, error, sizeof(error)) != 0) {
+            log_error("motor: config invalida: %s", error);
+            return 2;
+        }
+        if (accel > 0.0) {
+            cfg.accel_steps_s2 = accel;
+        }
+        return cafesort_motor_bench(cfg.pin_step, cfg.pin_dir, speed,
+                                    (double)cfg.accel_steps_s2, seconds);
+    }
+
     if (strcmp(argv[1], "run") == 0) {
         for (int i = 2; i < argc; i++) {
             if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
@@ -112,6 +179,22 @@ int main(int argc, char **argv)
                 inject = argv[++i];
             } else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
                 trace = argv[++i];
+            } else if (strcmp(argv[i], "--synthetic-ir") == 0 && i + 1 < argc) {
+                char *end = NULL;
+                long value;
+                errno = 0;
+                value = strtol(argv[++i], &end, 10);
+                if (errno != 0 || end == argv[i] || *end != '\0' ||
+                    value < 500 || value > 60000) {
+                    log_error("synthetic-ir invalido (500-60000 ms): %s", argv[i]);
+                    return 2;
+                }
+                synthetic_ir_ms = (int)value;
+            } else if (strcmp(argv[i], "--fault") == 0 && i + 1 < argc) {
+                if (cafesort_fault_inject_parse(argv[++i], &fault) != 0) {
+                    log_error("fault invalido: %s", argv[i]);
+                    return 2;
+                }
             } else {
                 log_error("argumento desconocido: %s", argv[i]);
                 usage(argv[0]);
@@ -122,7 +205,8 @@ int main(int argc, char **argv)
             usage(argv[0]);
             return 2;
         }
-        return cafesort_run(model, config, inject, trace);
+        return cafesort_run_ex(model, config, inject, trace, synthetic_ir_ms,
+                               fault);
     }
 
     if (strcmp(argv[1], "serve") == 0) {

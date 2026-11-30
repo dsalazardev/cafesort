@@ -12,13 +12,18 @@ El firmware SHALL emitir un evento por grano con `schema_version`, `event_id`, `
 
 #### Scenario: Grano con frame fresco
 
-- **WHEN** un grano completa la decisión con un frame de edad ≤250 ms
+- **WHEN** un grano completa la decisión con un frame de edad ≤`frame_max_age_ms` (550 ms)
 - **THEN** se emite un evento con todos los campos, `bbox` en píxeles 640x640 y el resultado de la compuerta accionada
 
 #### Scenario: Frame viejo o peso no disponible
 
 - **WHEN** el grano se descarta por `stale_frame` o el peso no es fiable
-- **THEN** el evento lleva `fault="stale_frame"` o `weight_g=null`, `gate="none"` si no hubo actuación, y el lazo continúa
+- **THEN** el evento lleva `fault="stale_frame"` o `weight_g=null`, `gate="none"` y `result="paso"` si no hubo actuación, y el lazo continúa
+
+#### Scenario: Grano sin detección
+
+- **WHEN** el frame del flanco IR no tiene detección (no hay clase válida para el contrato del backend)
+- **THEN** no se emite evento; se incrementa `no_detection` y se reporta en el snapshot de `/api/v1/telemetry`
 
 ### Requirement: Idempotencia por event_id
 

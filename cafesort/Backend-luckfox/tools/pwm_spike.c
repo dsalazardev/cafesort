@@ -72,6 +72,23 @@ static void sleep_until_ns(int64_t deadline_ns)
     }
 }
 
+static void spin_until_ns(int64_t deadline_ns)
+{
+    while (!g_stop && now_ns() < deadline_ns) {
+        /* Espera activa corta para medir el borde sin jitter de nanosleep. */
+    }
+}
+
+static void wait_until_ns(int64_t deadline_ns)
+{
+    const int64_t spin_ns = 200000LL;
+    int64_t now = now_ns();
+    if (deadline_ns - now > spin_ns) {
+        sleep_until_ns(deadline_ns - spin_ns);
+    }
+    spin_until_ns(deadline_ns);
+}
+
 static void sleep_ms(int ms)
 {
     struct timespec ts;
@@ -311,7 +328,7 @@ static int run_jitter(int samples, int pulse_us)
         int loop_high;
         int loop_low;
 
-        sleep_until_ns(next);
+        wait_until_ns(next);
         pre_high = now_ns();
         if (gpio_write_value(out_fd, 1) != 0) {
             fprintf(stderr, "write high GPIO%d: %s\n",
@@ -328,7 +345,7 @@ static int run_jitter(int samples, int pulse_us)
         }
 
         low_deadline = next + (int64_t)pulse_us * 1000LL;
-        sleep_until_ns(low_deadline);
+        wait_until_ns(low_deadline);
         pre_low = now_ns();
         if (gpio_write_value(out_fd, 0) != 0) {
             fprintf(stderr, "write low GPIO%d: %s\n",

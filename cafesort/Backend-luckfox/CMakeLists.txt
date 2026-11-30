@@ -50,6 +50,8 @@ if(NOT WIN32)
         src/core/sensors.c
         src/core/control.c
         src/io_test.c
+        src/telemetry/http_client.c
+        src/telemetry/telemetry.c
     )
     target_include_directories(cafesort_hal PUBLIC src)
     target_compile_options(cafesort_hal PRIVATE
@@ -177,6 +179,48 @@ else()
         )
         target_link_libraries(test_hx711 PRIVATE m rt)
         add_test(NAME test_hx711 COMMAND test_hx711)
+
+        add_executable(test_control
+            tests/test_control.c
+            tests/gpio_sim.c
+            src/core/control.c
+            src/core/motor.c
+            src/core/sensors.c
+            src/core/config.c
+            src/core/latest.c
+            src/hal/pwm.c
+            src/hal/ir.c
+            src/hal/leds.c
+            src/hal/buzzer.c
+            src/hal/hx711.c
+            src/hal/dht.c
+            src/util/log.c
+            src/util/time_util.c
+            src/telemetry/http_client.c
+            src/telemetry/telemetry.c
+        )
+        target_include_directories(test_control PRIVATE src tests)
+        target_compile_options(test_control PRIVATE
+            -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
+            -DCAFESORT_SIM_PTHREAD
+        )
+        target_link_options(test_control PRIVATE
+            -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc
+        )
+        target_link_libraries(test_control PRIVATE Threads::Threads m rt)
+        add_test(NAME test_control COMMAND test_control)
+
+        add_executable(test_telemetry
+            tests/test_telemetry.c
+            src/telemetry/http_client.c
+            src/telemetry/telemetry.c
+        )
+        target_include_directories(test_telemetry PRIVATE src)
+        target_compile_options(test_telemetry PRIVATE
+            -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
+        )
+        target_link_libraries(test_telemetry PRIVATE Threads::Threads m rt)
+        add_test(NAME test_telemetry COMMAND test_telemetry)
 
         add_executable(test_integration tests/test_integration.c)
         target_include_directories(test_integration PRIVATE src third_party)

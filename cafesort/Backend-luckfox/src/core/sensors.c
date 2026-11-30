@@ -291,6 +291,44 @@ void cafesort_sensors_environment(cafesort_sensors_t *sensors,
     pthread_mutex_unlock(&sensors->lock);
 }
 
+int cafesort_sensors_hx_stats(cafesort_sensors_t *sensors, int n,
+                              int32_t *median, int32_t *minimum,
+                              int32_t *maximum)
+{
+    int32_t values[64];
+    int count = 0;
+
+    if (sensors == NULL || n <= 0) {
+        return 0;
+    }
+    if (n > 64) {
+        n = 64;
+    }
+    pthread_mutex_lock(&sensors->lock);
+    for (int i = 0; i < sensors->sample_count && count < n; i++) {
+        int index = (sensors->sample_head - 1 - i + CAFESORT_HX_SAMPLES) %
+                    CAFESORT_HX_SAMPLES;
+        values[count++] = sensors->samples[index].raw;
+    }
+    pthread_mutex_unlock(&sensors->lock);
+    if (count == 0) {
+        return 0;
+    }
+    for (int i = 1; i < count; i++) {
+        int32_t key = values[i];
+        int j = i - 1;
+        while (j >= 0 && values[j] > key) {
+            values[j + 1] = values[j];
+            j--;
+        }
+        values[j + 1] = key;
+    }
+    if (median != NULL) *median = values[count / 2];
+    if (minimum != NULL) *minimum = values[0];
+    if (maximum != NULL) *maximum = values[count - 1];
+    return count;
+}
+
 void cafesort_sensors_failures(cafesort_sensors_t *sensors,
                                uint64_t *hx_fail, uint64_t *dht_fail)
 {

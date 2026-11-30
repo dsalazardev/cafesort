@@ -81,6 +81,25 @@ def _mode_for_size(width: int, height: int) -> str:
     return "unavailable"
 
 
+def _is_url(value: str) -> bool:
+    return value.lower().startswith(("http://", "https://", "rtsp://", "rtmp://"))
+
+
+def _read_exact(stream: Any, size: int, timeout: float) -> bytes | None:
+    result: dict[str, bytes] = {}
+
+    def reader() -> None:
+        result["data"] = stream.read(size)
+
+    worker = threading.Thread(target=reader, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        return None
+    data = result.get("data")
+    return data if data is not None and len(data) == size else None
+
+
 def _letterbox(frame: np.ndarray, width: int = OUT_WIDTH, height: int = OUT_HEIGHT) -> np.ndarray:
     source_h, source_w = frame.shape[:2]
     if source_h <= 0 or source_w <= 0:
@@ -209,6 +228,167 @@ class TcpFrameSender:
                     pass
 
 
+_CONTENT_LENGTH_RE = re.compile(rb"content-length:\s*(\d+)", re.IGNORECASE)
+_MJPEG_MAX_BUFFER = 8 * 1024 * 1024
+
+
+class MjpegHttpCapture:
+    """Lector MJPEG multipart por HTTP (DroidCam, IP Webcam).
+
+    Compatible con la parte de ``cv2.VideoCapture`` que usa ``CaptureService``
+    (``isOpened``/``read``/``get``/``set``/``release``). Un hilo lee el socket
+    y conserva solo el JPEG más reciente (equivalente a ``BUFFERSIZE=1``); el
+    decode ocurre en ``read`` para no gastar CPU en frames descartados. No
+    depende de que el FFmpeg de OpenCV detecte el formato: DroidCam envía
+    ``multipart/x-mixed-replace;boundary=--dcmjpeg`` y ``CAP_FFMPEG`` no lo abre
+    sin forzar ``-f mjpeg``.
+    """
+
+    def __init__(self, url: str, timeout: float = 2.0) -> None:
+        self.url = url
+        self.timeout = timeout
+        self._response: Any = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._cond = threading.Condition()
+        self._jpeg: bytes | None = None
+        self._seq = 0
+        self._read_seq = 0
+        self._arrivals: deque[float] = deque(maxlen=64)
+        self.last_arrival = 0.0
+        self.content_type = ""
+        self.error: str | None = None
+
+    def open(self) -> bool:
+        import urllib.request
+
+        request = urllib.request.Request(
+            self.url, headers={"User-Agent": "cafesort-capture"}
+        )
+        try:
+            self._response = urllib.request.urlopen(request, timeout=self.timeout)
+        except (OSError, ValueError) as exc:
+            self.error = str(exc)
+            self._response = None
+            return False
+        self.content_type = str(self._response.headers.get("Content-Type", ""))
+        lowered = self.content_type.lower()
+        if "multipart" not in lowered and "jpeg" not in lowered:
+            self.error = f"content-type no MJPEG: {self.content_type}"
+            self.release()
+            return False
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._reader, name="mjpeg-http", daemon=True
+        )
+        self._thread.start()
+        return True
+
+    def _publish(self, jpeg: bytes) -> None:
+        now = time.monotonic()
+        with self._cond:
+            self._jpeg = jpeg
+            self._seq += 1
+            self.last_arrival = now
+            self._arrivals.append(now)
+            self._cond.notify_all()
+
+    def _reader(self) -> None:
+        buffer = bytearray()
+        response = self._response
+        try:
+            while not self._stop.is_set() and response is not None:
+                chunk = response.read1(65536) if hasattr(response, "read1") else response.read(65536)
+                if not chunk:
+                    self.error = "stream cerrado"
+                    break
+                buffer += chunk
+                while True:
+                    start = buffer.find(b"\xff\xd8")
+                    if start < 0:
+                        if len(buffer) > 1:
+                            del buffer[:-1]
+                        break
+                    match = None
+                    for match in _CONTENT_LENGTH_RE.finditer(buffer, 0, start):
+                        pass
+                    if match is not None:
+                        length = int(match.group(1))
+                        if len(buffer) < start + length:
+                            break
+                        jpeg = bytes(buffer[start : start + length])
+                        del buffer[: start + length]
+                    else:
+                        end = buffer.find(b"\xff\xd9", start + 2)
+                        if end < 0:
+                            break
+                        jpeg = bytes(buffer[start : end + 2])
+                        del buffer[: end + 2]
+                    self._publish(jpeg)
+                if len(buffer) > _MJPEG_MAX_BUFFER:
+                    buffer.clear()
+        except (OSError, ValueError) as exc:
+            if not self._stop.is_set():
+                self.error = str(exc)
+        finally:
+            with self._cond:
+                self._cond.notify_all()
+
+    def isOpened(self) -> bool:  # noqa: N802 - API de cv2.VideoCapture
+        return self._response is not None and self.error is None
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        deadline = time.monotonic() + self.timeout
+        with self._cond:
+            while self._seq == self._read_seq:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or (
+                    self._thread is not None and not self._thread.is_alive()
+                ):
+                    return False, None
+                self._cond.wait(remaining)
+            jpeg = self._jpeg
+            self._read_seq = self._seq
+        if jpeg is None:
+            return False, None
+        frame = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if frame is None:
+            return False, None
+        return True, frame
+
+    def measured_fps(self) -> float:
+        with self._cond:
+            if len(self._arrivals) < 2:
+                return 0.0
+            span = self._arrivals[-1] - self._arrivals[0]
+            return (len(self._arrivals) - 1) / span if span > 0 else 0.0
+
+    def get(self, prop: int) -> float:
+        if prop == cv2.CAP_PROP_FOURCC:
+            return float(cv2.VideoWriter_fourcc(*"MJPG"))
+        if prop == cv2.CAP_PROP_FPS:
+            # 0 => CaptureService usa el fps pedido y procesa cada frame leído.
+            return 0.0
+        return 0.0
+
+    def set(self, prop: int, value: float) -> bool:
+        return False
+
+    def release(self) -> None:
+        self._stop.set()
+        response = self._response
+        self._response = None
+        if response is not None:
+            try:
+                response.close()
+            except OSError:
+                pass
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=1.0)
+        with self._cond:
+            self._cond.notify_all()
+
+
 class CaptureService:
     def __init__(
         self,
@@ -218,6 +398,7 @@ class CaptureService:
         tcp_port: int | None = None,
         tcp_enabled: bool | None = None,
         frames_dir: Path | None = None,
+        camera_source: str | int | None = None,
     ) -> None:
         env_source = os.environ.get("CAFESORT_CAPTURE_SOURCE")
         if source is None:
@@ -239,8 +420,8 @@ class CaptureService:
         )
         self._frames_dir.mkdir(parents=True, exist_ok=True)
 
-        self._requested_w = _env_int("CAFESORT_CAPTURE_W", 3840)
-        self._requested_h = _env_int("CAFESORT_CAPTURE_H", 2160)
+        self._requested_w = _env_int("CAFESORT_CAPTURE_W", 1920)
+        self._requested_h = _env_int("CAFESORT_CAPTURE_H", 1080)
         self._requested_fps = _env_float("CAFESORT_CAPTURE_FPS", 15.0)
         self._roi_side = _env_int("CAFESORT_ROI_SIDE_PX", CROP_SIZE)
         self._roi_center_cm = _env_float("CAFESORT_ROI_CENTER_CM", 15.0)
@@ -261,6 +442,7 @@ class CaptureService:
         self._macro_f1 = _env_float("CAFESORT_MACRO_F1", 0.0)
 
         self._ring: deque[CapturedFrame] = deque(maxlen=RING_SIZE)
+        self._latest_raw: np.ndarray | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -269,6 +451,17 @@ class CaptureService:
         self._still: np.ndarray | None = None
         self._available = False
         self._last_error: str | None = None
+        self._camera_source_raw = ""
+        self._camera_mode = "brio"
+        self._camera_url: str | None = None
+        self._camera_device_name = os.environ.get(
+            "CAFESORT_CAMERA_DEVICE", "Logitech BRIO"
+        )
+        self._active_source = "unavailable"
+        self._manual_latency_ms = _env_float("CAFESORT_CAMERA_LATENCY_MS", 0.0)
+        self._pipeline_latency_ms = 0.0
+        self._fallback_since = 0.0
+        self._configure_camera_source(camera_source)
         self._frame_counter = 0
         self._read_counter = 0
         self._frame_missing = 0
@@ -314,6 +507,36 @@ class CaptureService:
     def crop_available(self) -> bool:
         return self._crop_available
 
+    def _configure_camera_source(self, camera_source: str | int | None) -> None:
+        raw = (
+            os.environ.get("CAFESORT_CAMERA_SOURCE", "")
+            if camera_source is None
+            else str(camera_source)
+        ).strip()
+        self._camera_source_raw = raw
+        self._camera_device_name = os.environ.get(
+            "CAFESORT_CAMERA_DEVICE", "Logitech BRIO"
+        )
+        if not raw or raw.lower() in {"brio", "logitech"}:
+            self._camera_mode = "brio"
+            return
+        if raw.isdigit():
+            self._capture_index = int(raw)
+            self._camera_mode = "brio"
+            return
+        if raw.lower() == "droidcam":
+            self._camera_mode = "droidcam"
+            self._camera_device_name = os.environ.get(
+                "CAFESORT_CAMERA_DEVICE", "DroidCam"
+            )
+            return
+        if _is_url(raw):
+            self._camera_mode = "url"
+            self._camera_url = raw
+            return
+        self._last_error = f"CAFESORT_CAMERA_SOURCE inválido: {raw}"
+        self._camera_mode = "brio"
+
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -330,13 +553,7 @@ class CaptureService:
         if self._capture is not None:
             self._capture.release()
             self._capture = None
-        if self._ffmpeg_process is not None:
-            self._ffmpeg_process.terminate()
-            try:
-                self._ffmpeg_process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self._ffmpeg_process.kill()
-            self._ffmpeg_process = None
+        self._terminate_ffmpeg()
         if self._sender is not None:
             self._sender.stop()
 
@@ -348,6 +565,18 @@ class CaptureService:
             if crop:
                 return frame.jpeg_crop
             return frame.jpeg_full
+
+    def latest_raw_jpeg(self) -> bytes | None:
+        """Último frame a resolución nativa, codificado solo bajo demanda.
+
+        Para calibrar el encuadre (px_per_cm, bean_px); no entra al ring.
+        """
+        with self._lock:
+            raw = self._latest_raw
+        if raw is None:
+            return None
+        ok, encoded = cv2.imencode(".jpg", raw, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        return bytes(encoded) if ok else None
 
     def latest_frame_id(self) -> int | None:
         with self._lock:
@@ -365,6 +594,20 @@ class CaptureService:
             self._frame_missing += 1
             return None
 
+    def _source_fps(self) -> float:
+        capture = self._capture
+        if isinstance(capture, MjpegHttpCapture):
+            return round(capture.measured_fps(), 1)
+        return round(float(self._fps_capture), 1)
+
+    def _reported_latency_ms(self) -> float:
+        value = (
+            self._manual_latency_ms
+            if self._manual_latency_ms > 0.0
+            else self._pipeline_latency_ms
+        )
+        return round(float(value), 1)
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             width, height = self._source_w, self._source_h
@@ -381,7 +624,8 @@ class CaptureService:
                 "distance_cm": self._distance_cm,
                 "bean_px_typical": self._bean_px_typical,
                 "last_error": self._last_error,
-                "source": str(self._source) if self._source is not None else f"camera:{self._capture_index}",
+                "source": self._active_source,
+                "source_value": str(self._source) if self._source is not None else self._camera_source_raw,
                 "candidates": list(self._candidates),
                 "tcp_sent": self._sender.sent if self._sender else 0,
                 "tcp_errors": self._sender.errors if self._sender else 0,
@@ -394,6 +638,9 @@ class CaptureService:
                 "calibration": self._calibration,
                 "fps_capture": self._fps_capture,
                 "fps_processed": self._fps_processed,
+                "latency_ms": self._reported_latency_ms(),
+                "fps": self._source_fps(),
+                "fourcc": self._fourcc,
                 "roi_x_center_norm": self._roi_x_center_norm,
                 "crop_cm": self._roi.get("crop_cm"),
                 "crop_available": self._crop_available,
@@ -422,8 +669,17 @@ class CaptureService:
                 "bean_px_typical": self._bean_px_typical,
                 "fps_capture": self._fps_capture,
                 "fps_processed": self._fps_processed,
+                "latency_ms": self._reported_latency_ms(),
                 "fourcc": self._fourcc,
+                "fps": self._source_fps(),
+                "latency_kind": (
+                    "manual_glass_to_glass"
+                    if self._manual_latency_ms > 0.0
+                    else "pipeline"
+                ),
                 "usb_port": self._usb_port,
+                "source": self._active_source,
+                "source_value": str(self._source) if self._source is not None else self._camera_source_raw,
                 "reasons": list(self._reasons),
             }
             for key in ("x", "y", "w", "h"):
@@ -508,52 +764,90 @@ class CaptureService:
         width: int,
         height: int,
         mode: str,
+        source_label: str = "brio",
+        camera_index: int | None = None,
     ) -> None:
+        if self._capture is not None and self._capture is not cap:
+            self._capture.release()
+        self._terminate_ffmpeg()
         self._capture = cap
         self._source_w = width
         self._source_h = height
         self._fourcc = _fourcc_text(int(cap.get(cv2.CAP_PROP_FOURCC)))
         requested_fps = float(cap.get(cv2.CAP_PROP_FPS) or self._requested_fps)
         self._fps_capture = requested_fps if requested_fps > 0 else 15.0
-        self._process_every = 2 if self._fps_capture >= 25.0 else 1
+        # El lector HTTP ya entrega solo el frame más reciente: diezmar aquí
+        # perdería la mitad (DroidCam 20 fps -> 10). El diezmado 2:1 queda solo
+        # para la BRIO a 30 fps por DirectShow.
+        if isinstance(cap, MjpegHttpCapture):
+            self._process_every = 1
+        else:
+            self._process_every = 2 if self._fps_capture >= 25.0 else 1
         self._fps_processed = self._fps_capture / self._process_every
         if mode == "4k" and self._fps_processed < 10.0:
             mode = "4k_low_fps"
         elif mode == "4k" and self._process_every == 2:
             mode = "4k_30_processed_15"
         self._mode = mode
-        self._camera_info = (width, height, self._capture_index)
+        index = self._capture_index if camera_index is None else camera_index
+        self._camera_info = (width, height, index)
+        self._active_source = source_label
         self._fps_started = time.monotonic()
         self._recompute_roi()
         self._update_band_margins(frame)
         self._available = True
 
+    def _terminate_ffmpeg(self) -> None:
+        process = self._ffmpeg_process
+        if process is None:
+            return
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        self._ffmpeg_process = None
+
     def _open_ffmpeg(
-        self, width: int, height: int, fps: float
+        self,
+        width: int,
+        height: int,
+        fps: float,
+        input_kind: str,
+        input_value: str,
     ) -> tuple[subprocess.Popen[bytes] | None, np.ndarray | None]:
         executable = shutil.which("ffmpeg")
         if not executable:
             return None, None
         frame_bytes = width * height * 3
-        command = [
-            executable,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "dshow",
-            "-video_size",
-            f"{width}x{height}",
-            "-framerate",
-            str(int(round(fps))),
-            "-i",
-            "video=Logitech BRIO",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "bgr24",
-            "-",
-        ]
+        command = [executable, "-hide_banner", "-loglevel", "error"]
+        if input_kind == "dshow":
+            command += [
+                "-f",
+                "dshow",
+                "-vcodec",
+                "mjpeg",
+                "-rtbufsize",
+                "256M",
+                "-video_size",
+                f"{width}x{height}",
+                "-framerate",
+                str(int(round(fps))),
+                "-i",
+                f"video={input_value}",
+            ]
+        else:
+            command += [
+                "-fflags",
+                "nobuffer",
+                "-flags",
+                "low_delay",
+                "-i",
+                input_value,
+                "-vf",
+                f"scale={width}:{height}",
+            ]
+        command += ["-an", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
@@ -561,8 +855,8 @@ class CaptureService:
             bufsize=frame_bytes * 2,
         )
         assert process.stdout is not None
-        data = process.stdout.read(frame_bytes)
-        if len(data) < frame_bytes:
+        data = _read_exact(process.stdout, frame_bytes, 2.0)
+        if data is None:
             process.terminate()
             try:
                 process.wait(timeout=2)
@@ -579,6 +873,89 @@ class CaptureService:
             return None, None
         return process, frame
 
+    def _probe_dshow_frame(
+        self, device_name: str
+    ) -> tuple[int, int, np.ndarray] | None:
+        executable = shutil.which("ffmpeg")
+        if not executable:
+            return None
+        command = [
+            executable,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "dshow",
+            "-i",
+            f"video={device_name}",
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "-",
+        ]
+        try:
+            result = subprocess.run(
+                command, capture_output=True, timeout=8, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if result.returncode != 0 or not result.stdout:
+            return None
+        frame = cv2.imdecode(
+            np.frombuffer(result.stdout, dtype=np.uint8), cv2.IMREAD_COLOR
+        )
+        if frame is None or float(frame.mean()) < 5.0:
+            return None
+        return int(frame.shape[1]), int(frame.shape[0]), frame
+
+    def _open_ffmpeg_default(
+        self, device_name: str
+    ) -> tuple[subprocess.Popen[bytes] | None, np.ndarray | None, int, int]:
+        executable = shutil.which("ffmpeg")
+        if not executable:
+            return None, None, 0, 0
+        probe = self._probe_dshow_frame(device_name)
+        if probe is None:
+            return None, None, 0, 0
+        width, height, _ = probe
+        frame_bytes = width * height * 3
+        command = [
+            executable,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "dshow",
+            "-i",
+            f"video={device_name}",
+            "-an",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-",
+        ]
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=frame_bytes * 2,
+        )
+        assert process.stdout is not None
+        data = _read_exact(process.stdout, frame_bytes, 2.0)
+        if data is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            return None, None, 0, 0
+        frame = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3).copy()
+        return process, frame, width, height
+
     def _activate_ffmpeg(
         self,
         process: subprocess.Popen[bytes],
@@ -586,36 +963,78 @@ class CaptureService:
         width: int,
         height: int,
         fps: float,
+        source_label: str = "brio",
+        camera_index: int = -1,
+        fourcc: str = "FFMPEG",
     ) -> None:
+        if self._ffmpeg_process is not None and self._ffmpeg_process is not process:
+            self._terminate_ffmpeg()
+        if self._capture is not None:
+            self._capture.release()
+            self._capture = None
         self._ffmpeg_process = process
-        self._capture = None
         self._source_w = width
         self._source_h = height
         self._mode = _mode_for_size(width, height)
-        self._fourcc = "FFMPEG"
+        self._fourcc = fourcc
         self._fps_capture = fps
         self._process_every = 1
         self._fps_processed = fps
         self._fps_started = time.monotonic()
-        self._camera_info = (width, height, self._capture_index)
+        self._camera_info = (width, height, camera_index)
+        self._active_source = source_label
         self._recompute_roi()
         self._update_band_margins(frame)
         self._available = True
 
-    def _open_camera(self) -> bool:
+    def _open_camera_ffmpeg_device(
+        self, device_name: str, source_label: str
+    ) -> bool:
+        if source_label == "droidcam":
+            process, frame, actual_w, actual_h = self._open_ffmpeg_default(device_name)
+            if process is not None and frame is not None:
+                self._activate_ffmpeg(
+                    process,
+                    frame,
+                    actual_w,
+                    actual_h,
+                    self._requested_fps,
+                    source_label=source_label,
+                    camera_index=-1,
+                    fourcc="FFMPEG",
+                )
+                return True
+        for width, height, fps in (
+            (self._requested_w, self._requested_h, self._requested_fps),
+            (1920, 1080, 15.0),
+            (1280, 720, 30.0),
+            (640, 480, 30.0),
+        ):
+            process, frame = self._open_ffmpeg(
+                width, height, fps, "dshow", device_name
+            )
+            if process is not None and frame is not None:
+                self._activate_ffmpeg(
+                    process,
+                    frame,
+                    width,
+                    height,
+                    fps,
+                    source_label=source_label,
+                    camera_index=-1 if source_label != "brio" else self._capture_index,
+                    fourcc="FFMPEG",
+                )
+                return True
+        return False
+
+    def _open_camera_brio(self, device_name: str = "Logitech BRIO") -> bool:
         if not self._enumerated:
             self._candidates = self._enumerate_cameras()
             self._enumerated = True
         self._usb_port = self._probe_usb_port()
 
-        for width, height, fps in (
-            (self._requested_w, self._requested_h, self._requested_fps),
-            (1920, 1080, 15.0),
-        ):
-            process, frame = self._open_ffmpeg(width, height, fps)
-            if process is not None and frame is not None:
-                self._activate_ffmpeg(process, frame, width, height, fps)
-                return True
+        if self._open_camera_ffmpeg_device(device_name, "brio"):
+            return True
 
         attempts = [
             (self._requested_w, self._requested_h, self._requested_fps),
@@ -649,8 +1068,127 @@ class CaptureService:
             self._last_error = f"cámara {self._capture_index} no abre o no entrega frame"
             return False
         cap, frame, actual_w, actual_h, mode = best
-        self._activate_capture(cap, frame, actual_w, actual_h, mode)
+        self._activate_capture(cap, frame, actual_w, actual_h, mode, "brio")
         return True
+
+    def _open_camera_url(self, url: str, source_label: str) -> bool:
+        if url.lower().startswith(("http://", "https://")):
+            reader = MjpegHttpCapture(url, timeout=2.0)
+            if reader.open():
+                ok, first = reader.read()
+                if ok and first is not None and float(first.mean()) >= 5.0:
+                    actual_w = int(first.shape[1])
+                    actual_h = int(first.shape[0])
+                    self._activate_capture(
+                        reader,  # type: ignore[arg-type]
+                        first,
+                        actual_w,
+                        actual_h,
+                        _mode_for_size(actual_w, actual_h),
+                        source_label,
+                        camera_index=-1,
+                    )
+                    self._fourcc = "MJPG"
+                    return True
+                self._last_error = f"{url}: {reader.error or 'sin frames en 2 s'}"
+            else:
+                self._last_error = f"{url}: {reader.error}"
+            reader.release()
+        cap: cv2.VideoCapture | None = None
+        params: list[int] | None = None
+        if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
+            params = [
+                int(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC),
+                2000,
+                int(cv2.CAP_PROP_READ_TIMEOUT_MSEC),
+                2000,
+            ]
+        try:
+            cap = (
+                cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
+                if params is not None
+                else cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+            )
+        except (TypeError, cv2.error):
+            cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._requested_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._requested_h)
+            cap.set(cv2.CAP_PROP_FPS, self._requested_fps)
+            frame: np.ndarray | None = None
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                ret, candidate = cap.read()
+                if ret and candidate is not None and float(candidate.mean()) >= 5.0:
+                    frame = candidate
+                    break
+            if frame is not None:
+                actual_w = int(frame.shape[1])
+                actual_h = int(frame.shape[0])
+                self._activate_capture(
+                    cap,
+                    frame,
+                    actual_w,
+                    actual_h,
+                    _mode_for_size(actual_w, actual_h),
+                    source_label,
+                    camera_index=-1,
+                )
+                return True
+            cap.release()
+
+        process, frame = self._open_ffmpeg(
+            self._requested_w,
+            self._requested_h,
+            self._requested_fps,
+            "url",
+            url,
+        )
+        if process is not None and frame is not None:
+            self._activate_ffmpeg(
+                process,
+                frame,
+                int(frame.shape[1]),
+                int(frame.shape[0]),
+                self._requested_fps,
+                source_label=source_label,
+                camera_index=-1,
+                fourcc="MJPG",
+            )
+            return True
+        self._last_error = f"no se pudo abrir la fuente {source_label}: {url}"
+        return False
+
+    def _open_camera(self) -> bool:
+        if self._camera_mode == "url" and self._camera_url:
+            if self._open_camera_url(self._camera_url, "url"):
+                self._fallback_since = 0.0
+                return True
+            if self._camera_url.rstrip("/").endswith("/video"):
+                alternative = self._camera_url.rstrip("/")[: -len("/video")] + "/mjpegfeed"
+                if self._open_camera_url(alternative, "url"):
+                    self._camera_url = alternative
+                    self._camera_source_raw = alternative
+                    self._fallback_since = 0.0
+                    return True
+        elif self._camera_mode == "droidcam":
+            if self._open_camera_ffmpeg_device(self._camera_device_name, "droidcam"):
+                self._fallback_since = 0.0
+                return True
+        else:
+            if self._open_camera_brio(self._camera_device_name):
+                self._fallback_since = 0.0
+                return True
+            return False
+
+        if self._camera_mode != "brio":
+            if self._open_camera_brio(
+                os.environ.get("CAFESORT_BRIO_DEVICE", "Logitech BRIO")
+            ):
+                self._fallback_since = time.monotonic()
+                return True
+        return False
 
     def _open_source(self) -> bool:
         if self._source is not None:
@@ -678,6 +1216,7 @@ class CaptureService:
                 self._process_every = 1
                 self._fps_started = time.monotonic()
                 self._camera_info = (self._source_w, self._source_h, -1)
+                self._active_source = "file"
                 self._recompute_roi()
                 self._update_band_margins(image)
                 self._available = True
@@ -697,6 +1236,7 @@ class CaptureService:
             self._process_every = 1
             self._fps_started = time.monotonic()
             self._camera_info = (self._source_w, self._source_h, -1)
+            self._active_source = "file"
             self._recompute_roi()
             self._available = True
             return True
@@ -774,10 +1314,8 @@ class CaptureService:
             self._reasons.append("bean_px_below_40")
         if self._fps_processed < 10.0 or self._mode == "4k_low_fps":
             self._reasons.append("fps_below_10")
-        if self._mode not in {"4k", "4k_30_processed_15"}:
-            self._reasons.append(f"mode_{self._mode}")
         self._apt_geometry = (
-            self._mode in {"4k", "4k_30_processed_15"}
+            self._crop_available
             and self._calibration == "measured"
             and self._feed_edge_confirmed
             and self._bean_px_typical >= 40.0
@@ -846,7 +1384,7 @@ class CaptureService:
         else:
             self._reasons = [r for r in self._reasons if r not in {"band_not_detected", "band_margin_below_20"}]
             self._apt_geometry = (
-                self._mode in {"4k", "4k_30_processed_15"}
+                self._crop_available
                 and self._calibration == "measured"
                 and self._feed_edge_confirmed
                 and self._bean_px_typical >= 40.0
@@ -858,6 +1396,21 @@ class CaptureService:
     def _run(self) -> None:
         while not self._stop.is_set():
             if (
+                self._source is None
+                and self._camera_mode != "brio"
+                and self._active_source not in {"unavailable", self._camera_mode}
+                and self._fallback_since > 0.0
+                and time.monotonic() - self._fallback_since > 30.0
+            ):
+                self._fallback_since = time.monotonic()
+                if self._camera_mode == "url" and self._camera_url:
+                    self._open_camera_url(self._camera_url, "url")
+                elif self._camera_mode == "droidcam":
+                    self._open_camera_ffmpeg_device(
+                        self._camera_device_name, "droidcam"
+                    )
+
+            if (
                 self._capture is None
                 and self._still is None
                 and self._ffmpeg_process is None
@@ -868,19 +1421,15 @@ class CaptureService:
                     continue
 
             started = time.monotonic()
+            frame_read_at = started
             if self._still is not None:
                 frame = self._still.copy()
             elif self._ffmpeg_process is not None:
                 assert self._ffmpeg_process.stdout is not None
                 frame_bytes = self._source_w * self._source_h * 3
-                data = self._ffmpeg_process.stdout.read(frame_bytes)
-                if len(data) < frame_bytes:
-                    self._ffmpeg_process.terminate()
-                    try:
-                        self._ffmpeg_process.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        self._ffmpeg_process.kill()
-                    self._ffmpeg_process = None
+                data = _read_exact(self._ffmpeg_process.stdout, frame_bytes, 2.0)
+                if data is None:
+                    self._terminate_ffmpeg()
                     self._available = False
                     self._last_error = "ffmpeg sin frames"
                     self._stop.wait(2.0)
@@ -891,6 +1440,9 @@ class CaptureService:
             else:
                 assert self._capture is not None
                 ret, frame = self._capture.read()
+                if isinstance(self._capture, MjpegHttpCapture) and ret:
+                    # Latencia desde que el JPEG llegó del celular, no desde read().
+                    frame_read_at = self._capture.last_arrival or frame_read_at
                 if (not ret or frame is None) and self._source is not None:
                     self._capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     ret, frame = self._capture.read()
@@ -940,8 +1492,10 @@ class CaptureService:
                     roi=dict(self._roi),
                 )
                 self._ring.append(captured)
+                self._latest_raw = frame
             self._available = True
             self._last_error = None
+            self._pipeline_latency_ms = (time.monotonic() - frame_read_at) * 1000.0
             elapsed_total = time.monotonic() - self._fps_started
             if elapsed_total > 0.5:
                 self._fps_processed = self._frame_counter / elapsed_total
@@ -956,11 +1510,22 @@ class CaptureService:
             self._capture = None
 
     async def mjpeg_stream(self, request: Any, crop: bool = False) -> AsyncIterator[bytes]:
+        last_id: int | None = None
+        last_sent = 0.0
         while not await request.is_disconnected():
             if not self._available:
                 break
-            jpeg = self.latest_jpeg(crop=crop)
+            with self._lock:
+                latest = self._ring[-1] if self._ring else None
+            # Solo frames nuevos (sin duplicados), al ritmo de la fuente y con
+            # tope de 30 fps; antes iba fijo a 15 fps repitiendo frames.
+            jpeg = None
+            if latest is not None and latest.frame_id != last_id:
+                jpeg = latest.jpeg_crop if crop else latest.jpeg_full
             if jpeg is not None:
+                assert latest is not None
+                last_id = latest.frame_id
+                last_sent = time.monotonic()
                 yield (
                     b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                     + str(len(jpeg)).encode("ascii")
@@ -968,7 +1533,9 @@ class CaptureService:
                     + jpeg
                     + b"\r\n"
                 )
-            await asyncio.sleep(1.0 / TARGET_FPS)
+            await asyncio.sleep(
+                max(0.01, (1.0 / 30.0) - (time.monotonic() - last_sent))
+            )
 
     def make_thumbnail(
         self,

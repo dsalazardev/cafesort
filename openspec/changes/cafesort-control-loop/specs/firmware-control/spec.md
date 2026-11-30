@@ -41,7 +41,7 @@ El firmware SHALL generar PWM de 50 Hz para dos servos de 180° con pulsos de 1,
 #### Scenario: Posicionamiento
 
 - **WHEN** la FSM ordena abrir o cerrar una compuerta
-- **THEN** el servo recibe el pulso correspondiente y mantiene la posición hasta la siguiente orden
+- **THEN** el servo recibe el pulso correspondiente durante la ventana de movimiento (700 ms) y mantiene la posición hasta la siguiente orden; en reposo la señal queda en bajo para que el jitter no lo haga oscilar
 
 #### Scenario: Jitter excesivo
 
@@ -126,16 +126,16 @@ El firmware SHALL ejecutar una FSM a 50 Hz con los estados `IDLE`, `WAIT_FRAME`,
 
 ### Requirement: Correlación frame↔grano
 
-El firmware SHALL usar el frame más reciente con edad ≤250 ms en el flanco IR, SHALL descartar el grano y contar `stale_frame` si la edad es mayor y SHALL registrar `frame_id` en la traza del grano.
+El firmware SHALL usar el frame más reciente con edad ≤`frame_max_age_ms` (550 ms por defecto) en el flanco IR, medida desde la recepción del frame (incluye decode+inferencia), SHALL descartar el grano y contar `stale_frame` si la edad es mayor y SHALL registrar `frame_id` en la traza del grano.
 
 #### Scenario: Frame fresco
 
-- **WHEN** la edad del frame en el IR es ≤250 ms
+- **WHEN** la edad del frame en el IR es ≤550 ms
 - **THEN** la clase y el score de ese frame se usan para decidir la compuerta
 
 #### Scenario: Frame viejo
 
-- **WHEN** la edad del frame supera 250 ms
+- **WHEN** la edad del frame supera 550 ms
 - **THEN** no se actúa, se cuenta `stale_frame` y el grano se registra como descartado
 
 ### Requirement: Failsafe y recuperación

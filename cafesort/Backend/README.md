@@ -52,8 +52,11 @@ Variables:
 | Variable | Default | Uso |
 |---|---|---|
 | `CAFESORT_CAPTURE_ENABLED` | `1` | `0` desactiva la captura; `/video` da 503 |
+| `CAFESORT_CAMERA_SOURCE` | vacío | vacío/`2`/`brio` = BRIO índice 2; `droidcam` = dispositivo virtual DroidCam; URL `http://IP:4747/video` = MJPEG por Wi-Fi |
 | `CAFESORT_CAMERA_INDEX` | `2` | Índice de la BRIO en este PC |
-| `CAFESORT_CAPTURE_W/H` | `3840/2160` | Resolución solicitada |
+| `CAFESORT_CAMERA_DEVICE` | `Logitech BRIO` | Nombre del dispositivo para ffmpeg; con `droidcam` se fuerza `DroidCam` |
+| `CAFESORT_CAMERA_LATENCY_MS` | `0` | Latencia glass-to-glass medida manualmente; si es 0 se reporta la latencia de proceso |
+| `CAFESORT_CAPTURE_W/H` | `1920/1080` | Resolución solicitada |
 | `CAFESORT_CAPTURE_FPS` | `15` | FPS solicitados; si no, 30 y procesa 1 de cada 2 |
 | `CAFESORT_CAPTURE_SOURCE` | vacío | Imagen o vídeo para pruebas; ignora la cámara |
 | `CAFESORT_ROI_SIDE_PX` | `640` | Lado del recorte nativo |
@@ -74,6 +77,28 @@ Variables:
 | `CAFESORT_THUMBNAIL_LIMIT` | `1000` | Retención de thumbnails |
 | `CAFESORT_TCP_ENABLED` | `1` | `0` no envía a la Luckfox |
 | `CAFESORT_LUCKFOX_HOST/PORT` | `192.168.137.2/5000` | Destino TCP |
+
+### DroidCam por Wi-Fi
+
+La fuente se elige con `CAFESORT_CAMERA_SOURCE`; el valor por defecto no cambia
+la BRIO. Para usar el celular:
+
+```powershell
+$env:CAFESORT_CAMERA_SOURCE="http://192.168.137.50:4747/video"
+$env:CAFESORT_CAPTURE_W="1280"
+$env:CAFESORT_CAPTURE_H="720"
+$env:CAFESORT_CAPTURE_FPS="30"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+- Si `/video` no entrega MJPEG, el backend intenta `/mjpegfeed` y luego cae a la
+  BRIO índice 2. El campo `source` de `/api/v1/capture/roi` indica `url` o `brio`.
+- `droidcam` usa el dispositivo virtual de DroidCam Client por nombre; requiere
+  ffmpeg con DirectShow.
+- `CAFESORT_CAMERA_LATENCY_MS` es la latencia glass-to-glass medida con el
+  cronómetro; si no se define, `latency_ms` es solo el tiempo de proceso.
+- El recorte 640×640, el ring y el TCP 5000 no cambian. La calibración de la
+  lente del celular es independiente y hay que repetir `px_per_cm`/`bean_px`.
 
 ### Calibración vigente: **no apta**
 
@@ -170,7 +195,7 @@ persiste `frame_path` y se sirve en
 - `GET /api/v1/capture/roi` — `x,y,w,h,px_per_cm,roi_x_center_norm,source_w,
   source_h,mode,apt_geometry,apt_performance,macro_f1,domain_test,crop_cm,
   window_cm,band_margins_px,bean_px_typical,fps_capture,fps_processed,fourcc,
-  usb_port,reasons`.
+  usb_port,source,source_value,latency_ms,reasons`.
 - `GET /video` — MJPEG full 640×480.
 - `GET /video?crop=1` — MJPEG del recorte 640×640; 503 si no hay crop.
 
@@ -187,10 +212,11 @@ cd "cafesort\Backend"
 
 La configuración de `pyproject.toml` fija
 `--basetemp=C:/Users/USUARIO/AppData/Local/cafesort-pytest -p no:cacheprovider`;
-no hacen falta flags extra. Deben pasar **28 tests**: API, captura 4K sintética,
+no hacen falta flags extra. Deben pasar **31 tests**: API, captura 4K sintética,
 configuración, modos de fallback, ROI, ring/memoria, reconexión de fuente,
 paridad TCP del crop, MJPEG full/crop, thumbnails, bbox ×0,5, retención con
-`frame_path=NULL`, `/video` 503, USB y aptitudes separadas (pending y passed).
+`frame_path=NULL`, `/video` 503, USB, aptitudes separadas (pending y passed),
+fuente DroidCam por URL y fallback a BRIO.
 Usan una DB temporal vía `CAFESORT_DB` y no tocan `data/cafesort.db`.
 
 ## Verificación

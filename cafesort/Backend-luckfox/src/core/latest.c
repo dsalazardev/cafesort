@@ -9,6 +9,7 @@ void cafesort_latest_init(cafesort_latest_t *latest)
         return;
     }
     memset(latest, 0, sizeof(*latest));
+    latest->meta.class_id = -1;
     pthread_mutex_init(&latest->lock, NULL);
 }
 
@@ -19,9 +20,10 @@ void cafesort_latest_destroy(cafesort_latest_t *latest)
     }
 }
 
-void cafesort_latest_set(cafesort_latest_t *latest, uint64_t frame_id,
-                         uint64_t recv_ns, const char *class_name,
-                         float score, int has_detection)
+void cafesort_latest_set_ex(cafesort_latest_t *latest, uint64_t frame_id,
+                            uint64_t recv_ns, const char *class_name,
+                            float score, int has_detection,
+                            const cafesort_latest_meta_t *meta)
 {
     if (latest == NULL) {
         return;
@@ -38,7 +40,21 @@ void cafesort_latest_set(cafesort_latest_t *latest, uint64_t frame_id,
     } else {
         latest->class_name[0] = '\0';
     }
+    if (meta != NULL) {
+        latest->meta = *meta;
+    } else {
+        memset(&latest->meta, 0, sizeof(latest->meta));
+        latest->meta.class_id = -1;
+    }
     pthread_mutex_unlock(&latest->lock);
+}
+
+void cafesort_latest_set(cafesort_latest_t *latest, uint64_t frame_id,
+                         uint64_t recv_ns, const char *class_name,
+                         float score, int has_detection)
+{
+    cafesort_latest_set_ex(latest, frame_id, recv_ns, class_name, score,
+                           has_detection, NULL);
 }
 
 void cafesort_latest_get(cafesort_latest_t *latest, uint64_t *frame_id,
@@ -58,5 +74,38 @@ void cafesort_latest_get(cafesort_latest_t *latest, uint64_t *frame_id,
     if (class_name != NULL && class_name_size > 0) {
         snprintf(class_name, class_name_size, "%s", latest->class_name);
     }
+    pthread_mutex_unlock(&latest->lock);
+}
+
+void cafesort_latest_get_meta(cafesort_latest_t *latest,
+                              cafesort_latest_meta_t *meta)
+{
+    if (latest == NULL || meta == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&latest->lock);
+    *meta = latest->meta;
+    pthread_mutex_unlock(&latest->lock);
+}
+
+void cafesort_latest_set_stats(cafesort_latest_t *latest,
+                               const cafesort_latest_stats_t *stats)
+{
+    if (latest == NULL || stats == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&latest->lock);
+    latest->stats = *stats;
+    pthread_mutex_unlock(&latest->lock);
+}
+
+void cafesort_latest_get_stats(cafesort_latest_t *latest,
+                               cafesort_latest_stats_t *stats)
+{
+    if (latest == NULL || stats == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&latest->lock);
+    *stats = latest->stats;
     pthread_mutex_unlock(&latest->lock);
 }

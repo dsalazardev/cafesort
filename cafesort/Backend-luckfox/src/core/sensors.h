@@ -45,6 +45,11 @@ double cafesort_sensors_weight_for(cafesort_sensors_t *sensors,
 void cafesort_sensors_environment(cafesort_sensors_t *sensors,
                                   double *temperature_c, double *humidity,
                                   int *valid);
+/* Estadistica de las ultimas n muestras HX711 (n<=64), sin malloc:
+ * mediana, minimo y maximo en counts crudos. Devuelve cuantas uso. */
+int cafesort_sensors_hx_stats(cafesort_sensors_t *sensors, int n,
+                              int32_t *median, int32_t *minimum,
+                              int32_t *maximum);
 void cafesort_sensors_failures(cafesort_sensors_t *sensors,
                                uint64_t *hx_fail, uint64_t *dht_fail);
 

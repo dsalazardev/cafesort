@@ -277,7 +277,7 @@ canónicas: `step_gpio`, `dir_gpio`, `hx711_dt_gpio`, `hx711_sck_gpio`,
 
 - Sin frame >500 ms en RUN: `FAULT`, STEP bajo, DIR sin cambios, servos a
   neutro, LED rojo, buzzer; motor con torque de retención.
-- Frame >250 ms en IR: `stale_frame++`, se descarta el grano, no se mueve
+- Frame >`frame_max_age_ms` (550 ms) en IR: `stale_frame++`, se descarta el grano, no se mueve
   compuerta.
 - IR activo >2 s: FAULT.
 - `motor_stall`: sin cambio de STEP durante el watchdog → FAULT.
@@ -304,6 +304,16 @@ canónicas: `step_gpio`, `dir_gpio`, `hx711_dt_gpio`, `hx711_sck_gpio`,
   implementado; no se declara PWM validado.
 - `run --inject`: 3 trazas por clase; maduro→`maduro`, negro→`rechazo`,
   pinton/verde→`paso`; `decision_ms` 800-840 ms; `weight_g=null`; `synthetic=1`.
+- Motor instrumentado: `motor --speed 25/200/1000/2000` con rampa
+  2000 pasos/s²; a 2000 el promedio real fue 1665 pasos/s por el tick de
+  2 kHz; pulso alto máximo 76 µs. `run` a 0,05 m/s (1000 pasos/s) queda en
+  `ARMED` y suma ~1000 pasos/s.
+- Failsafe corregido: el bloque `CTRL_FAULT` era inalcanzable tras el timeout
+  de frame; ahora apaga el buzzer a los 5 s y emite `FAULT_HOLD` (probado con
+  `fault_hold_max_s=10`), manteniendo STEP bajo y los steps congelados.
+- Prueba con imagen de granos en pantalla de teléfono: el ROI vivo da
+  `detecciones=0`; al recortar/ampliar la pantalla, `smoke` da 2 `pinton`
+  0,5287. Confirma que el límite es la escala (~23 px), no el modelo.
 - `run` normal: 634 frames recibidos, 197 procesados, 437 drop-oldest; al
   cortar los frames el control entró en `FAULT (sin frame >500ms)`; `serve`
   cerró con `counters_ok=true`; `smoke` siguió dando 11 detecciones.

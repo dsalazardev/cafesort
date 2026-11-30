@@ -4,7 +4,7 @@ belt_speed_m_s=0.10
 grain_spacing_cm=12
 ir_to_gate_cm=10
 reaction_ms=500
-frame_max_age_ms=250
+frame_max_age_ms=550
 cell_offset_cm=8
 weight_ema_tau_s=5
 hx711_rate_sps=80
@@ -31,3 +31,10 @@ led_verde_gpio=64
 led_amarillo_gpio=65
 led_rojo_gpio=70
 buzzer_gpio=48
+
+# FW-06 telemetria (solo run)
+telemetry_enabled=1
+telemetry_host=192.168.137.1
+telemetry_port=8000
+telemetry_period_ms=5000
+telemetry_queue=64
