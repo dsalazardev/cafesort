@@ -113,7 +113,7 @@ int main(void)
                "servo_negro_closed_us=1500\nservo_negro_open_us=1500\n");
     CHECK(cafesort_config_load("/tmp/cafesort-config-servo.conf", &cfg, error,
                                sizeof(error)) != 0);
-    write_file("/tmp/cafesort-config-servo.conf", "servo_negro_open_us=2500\n");
+    write_file("/tmp/cafesort-config-servo.conf", "servo_negro_open_us=2600\n");
     CHECK(cafesort_config_load("/tmp/cafesort-config-servo.conf", &cfg, error,
                                sizeof(error)) != 0);
     unlink("/tmp/cafesort-config-servo.conf");

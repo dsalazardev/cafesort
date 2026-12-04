@@ -796,6 +796,172 @@ static void test_recovery(void)
     harness_close(&h);
 }
 
+/* Para y clasifica: la banda espera quieta; con un grano clasificado avanza
+ * hasta la compuerta, actua y vuelve a parar. Sin deteccion no se mueve. */
+static void test_stop_go(void)
+{
+    harness_t h;
+    cafesort_config_t cfg = base_config();
+    cafesort_control_snapshot_t s;
+    uint64_t steps_a;
+
+    cfg.trigger_camera = 1;
+    cfg.camera_trigger_frames = 1;
+    cfg.camera_trigger_score = 0.5;
+    cfg.camera_trigger_rearm_ms = 5000;
+    cfg.camera_trigger_delay_ms = 1000;
+    cfg.stop_go = 1;
+    cfg.stop_settle_ms = 200;
+    cfg.stop_classify_frames = 3;
+    cfg.stop_max_ms = 4000;
+    cfg.belt_speed_m_s = 0.0125; /* 250 pasos/s: frena en ~125 ms */
+
+    harness_open(&h, "stopgo", &cfg, CAFESORT_FAULT_INJECT_NONE);
+    h.camera_on = 1;
+    h.camera_detection = 0;
+    advance_ms(&h, 2000);           /* sin grano: banda quieta */
+    s = snap_of(&h);
+    CHECK(s.state == CAFESORT_CTRL_ARMED);
+    CHECK(s.motor_steps == 0);
+    CHECK(s.faulted == 0);
+
+    snprintf(h.camera_class, sizeof(h.camera_class), "negro");
+    h.camera_detection = 1;
+    advance_ms(&h, 300);            /* dispara y vota, banda quieta */
+    CHECK(snap_of(&h).motor_steps == 0);
+    CHECK(snap_of(&h).grains == 0);
+    for (int i = 0; i < 100 && snap_of(&h).grains == 0; i++) {
+        advance_ms(&h, 20);
+    }
+    s = snap_of(&h);
+    CHECK(s.grains == 1);
+    CHECK(s.state == CAFESORT_CTRL_DECIDED);
+    CHECK(s.pulse_negro_us == 1500); /* viajando a la compuerta */
+    CHECK(gpio_sim_get_value(PIN_LED_ROJO) == 1); /* LED ya al clasificar */
+    h.camera_detection = 0;         /* el grano sale de la vista */
+    advance_ms(&h, 300);
+    CHECK(snap_of(&h).motor_steps > 0);
+    advance_ms(&h, 800);            /* 1,1 s > retardo de 1 s */
+    s = snap_of(&h);
+    CHECK(s.state == CAFESORT_CTRL_ACTUATING);
+    CHECK(s.pulse_negro_us == 2000);
+    advance_ms(&h, 1000);           /* dwell + clearing + frenado */
+    s = snap_of(&h);
+    CHECK(s.state == CAFESORT_CTRL_ARMED);
+    CHECK(s.pulse_negro_us == 1500);
+    steps_a = s.motor_steps;
+    advance_ms(&h, 1000);
+    CHECK(snap_of(&h).motor_steps == steps_a); /* quieta otra vez */
+    CHECK(snap_of(&h).faulted == 0);
+    harness_close(&h);
+
+    /* Dispara pero no confirma la clase: no se mueve. */
+    harness_open(&h, "stopgo2", &cfg, CAFESORT_FAULT_INJECT_NONE);
+    h.camera_on = 1;
+    h.camera_detection = 0;
+    advance_ms(&h, 1500);
+    h.camera_detection = 1;
+    advance_ms(&h, 150);            /* dispara */
+    h.camera_detection = 0;
+    advance_ms(&h, 1500);
+    s = snap_of(&h);
+    CHECK(s.grains == 0);
+    CHECK(s.no_detection == 1);
+    CHECK(s.motor_steps == 0);
+    CHECK(s.faulted == 0);
+    harness_close(&h);
+}
+
+/* Cada compuerta tiene su propio viaje desde la camara. */
+static void test_gate_delays(void)
+{
+    static const char *const cls[2] = {"negro", "maduro"};
+    static const int delay_ms[2] = {1000, 2000};
+    harness_t h;
+    cafesort_config_t cfg = base_config();
+
+    cfg.trigger_camera = 1;
+    cfg.camera_trigger_frames = 1;
+    cfg.camera_trigger_delay_ms = 500;
+    cfg.gate_negro_delay_ms = 1000;
+    cfg.gate_maduro_delay_ms = 2000;
+    cfg.stop_go = 1;
+    cfg.stop_settle_ms = 200;
+    cfg.belt_speed_m_s = 0.0125;
+
+    for (int k = 0; k < 2; k++) {
+        cafesort_control_snapshot_t s;
+        harness_open(&h, cls[k], &cfg, CAFESORT_FAULT_INJECT_NONE);
+        h.camera_on = 1;
+        h.camera_detection = 0;
+        advance_ms(&h, 1000);
+        snprintf(h.camera_class, sizeof(h.camera_class), "%s", cls[k]);
+        h.camera_detection = 1;
+        for (int i = 0; i < 200 && snap_of(&h).grains == 0; i++) {
+            advance_ms(&h, 20);
+        }
+        h.camera_detection = 0;
+        advance_ms(&h, (uint64_t)delay_ms[k] - 100);
+        s = snap_of(&h);
+        CHECK(s.state == CAFESORT_CTRL_DECIDED); /* aun no llega */
+        advance_ms(&h, 200);
+        s = snap_of(&h);
+        CHECK(s.state == CAFESORT_CTRL_ACTUATING);
+        harness_close(&h);
+    }
+}
+
+/* Negro por debajo del umbral se cuenta como maduro. */
+static void test_negro_min_score(void)
+{
+    harness_t h;
+    cafesort_config_t cfg = base_config();
+    cafesort_control_snapshot_t s;
+
+    cfg.trigger_camera = 1;
+    cfg.camera_trigger_frames = 1;
+    cfg.camera_trigger_delay_ms = 500;
+    cfg.stop_go = 1;
+    cfg.stop_settle_ms = 200;
+    cfg.belt_speed_m_s = 0.0125;
+    cfg.negro_min_score = 0.95; /* el arnes publica score 0.9 */
+    cfg.negro_low_class = 0;
+
+    harness_open(&h, "negrolow", &cfg, CAFESORT_FAULT_INJECT_NONE);
+    h.camera_on = 1;
+    h.camera_detection = 0;
+    advance_ms(&h, 1000);
+    snprintf(h.camera_class, sizeof(h.camera_class), "negro");
+    h.camera_detection = 1;
+    for (int i = 0; i < 200 && snap_of(&h).grains == 0; i++) {
+        advance_ms(&h, 20);
+    }
+    h.camera_detection = 0;
+    advance_ms(&h, 700);
+    s = snap_of(&h);
+    CHECK(s.state == CAFESORT_CTRL_ACTUATING);
+    CHECK(s.pulse_maduro_us == 2000); /* compuerta de maduro */
+    CHECK(s.pulse_negro_us == 1500);
+    harness_close(&h);
+
+    cfg.negro_min_score = 0.80; /* 0.9 >= 0.80: sigue siendo negro */
+    harness_open(&h, "negrohigh", &cfg, CAFESORT_FAULT_INJECT_NONE);
+    h.camera_on = 1;
+    h.camera_detection = 0;
+    advance_ms(&h, 1000);
+    snprintf(h.camera_class, sizeof(h.camera_class), "negro");
+    h.camera_detection = 1;
+    for (int i = 0; i < 200 && snap_of(&h).grains == 0; i++) {
+        advance_ms(&h, 20);
+    }
+    h.camera_detection = 0;
+    advance_ms(&h, 700);
+    s = snap_of(&h);
+    CHECK(s.pulse_negro_us == 2000);
+    CHECK(s.pulse_maduro_us == 1500);
+    harness_close(&h);
+}
+
 int main(void)
 {
     cafesort_fault_inject_t fault;
@@ -808,6 +974,9 @@ int main(void)
     test_class_routing();
     test_mirrored_servo();
     test_camera_trigger();
+    test_stop_go();
+    test_gate_delays();
+    test_negro_min_score();
     test_frame_age();
     test_no_frame_and_hold();
     test_first_frame_timeout();

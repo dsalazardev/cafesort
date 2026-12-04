@@ -53,8 +53,8 @@ int main(void)
 
     gpio_sim_reset();
     CHECK(cafesort_pwm_start(&pwm, 58, 59) == 0);
-    CHECK(cafesort_pwm_set_pulse(&pwm, CAFESORT_PWM_MADURO, 999) != 0);
-    CHECK(cafesort_pwm_set_pulse(&pwm, CAFESORT_PWM_NEGRO, 2001) != 0);
+    CHECK(cafesort_pwm_set_pulse(&pwm, CAFESORT_PWM_MADURO, 499) != 0);
+    CHECK(cafesort_pwm_set_pulse(&pwm, CAFESORT_PWM_NEGRO, 2501) != 0);
     CHECK(cafesort_pwm_set_pulse(&pwm, 2, 1500) != 0);
     cafesort_pwm_stop(&pwm);
 

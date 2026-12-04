@@ -63,6 +63,14 @@ void cafesort_config_defaults(cafesort_config_t *cfg)
     cfg->camera_trigger_score = 0.5;
     cfg->camera_trigger_rearm_ms = 5000;
     cfg->camera_trigger_delay_ms = 0;
+    cfg->gate_negro_delay_ms = 0;
+    cfg->gate_maduro_delay_ms = 0;
+    cfg->negro_min_score = 0.0;
+    cfg->negro_low_class = 0;
+    cfg->stop_go = 0;
+    cfg->stop_settle_ms = 500;
+    cfg->stop_classify_frames = 3;
+    cfg->stop_max_ms = 4000;
     cfg->telemetry_enabled = 1;
     snprintf(cfg->telemetry_host, sizeof(cfg->telemetry_host), "%s",
              "192.168.137.1");
@@ -216,6 +224,23 @@ static int apply(cafesort_config_t *cfg, const char *key, const char *value)
     if (strcmp(key, "camera_trigger_score") == 0) return parse_double(value, &cfg->camera_trigger_score);
     if (strcmp(key, "camera_trigger_rearm_ms") == 0) return parse_int(value, &cfg->camera_trigger_rearm_ms);
     if (strcmp(key, "camera_trigger_delay_ms") == 0) return parse_int(value, &cfg->camera_trigger_delay_ms);
+    if (strcmp(key, "gate_negro_delay_ms") == 0) return parse_int(value, &cfg->gate_negro_delay_ms);
+    if (strcmp(key, "gate_rechazo_delay_ms") == 0) return parse_int(value, &cfg->gate_negro_delay_ms);
+    if (strcmp(key, "gate_maduro_delay_ms") == 0) return parse_int(value, &cfg->gate_maduro_delay_ms);
+    if (strcmp(key, "negro_min_score") == 0) return parse_double(value, &cfg->negro_min_score);
+    if (strcmp(key, "negro_low_as") == 0) {
+        if (strcmp(value, "maduro") == 0) { cfg->negro_low_class = 0; return 0; }
+        if (strcmp(value, "none") == 0) { cfg->negro_low_class = -1; return 0; }
+        return -1;
+    }
+    if (strcmp(key, "belt_mode") == 0) {
+        if (strcmp(value, "continuous") == 0) { cfg->stop_go = 0; return 0; }
+        if (strcmp(value, "stop_go") == 0) { cfg->stop_go = 1; return 0; }
+        return -1;
+    }
+    if (strcmp(key, "stop_settle_ms") == 0) return parse_int(value, &cfg->stop_settle_ms);
+    if (strcmp(key, "stop_classify_frames") == 0) return parse_int(value, &cfg->stop_classify_frames);
+    if (strcmp(key, "stop_max_ms") == 0) return parse_int(value, &cfg->stop_max_ms);
     if (strcmp(key, "telemetry_enabled") == 0) return parse_int(value, &cfg->telemetry_enabled);
     if (strcmp(key, "telemetry_host") == 0) return parse_ipv4(value, cfg->telemetry_host, sizeof(cfg->telemetry_host));
     if (strcmp(key, "telemetry_port") == 0) return parse_port(value, &cfg->telemetry_port);
@@ -257,8 +282,8 @@ static int validate(const cafesort_config_t *cfg, const char *key,
         }                                                                      \
     } while (0)
 
-    if (cfg->belt_speed_m_s < 0.01 || cfg->belt_speed_m_s > 1.0) {
-        INVALID(1, "belt_speed_m_s fuera de 0.01..1.0");
+    if (cfg->belt_speed_m_s < 0.002 || cfg->belt_speed_m_s > 1.0) {
+        INVALID(1, "belt_speed_m_s fuera de 0.002..1.0");
     }
     if (cfg->grain_spacing_cm < 1.0 || cfg->grain_spacing_cm > 100.0) {
         INVALID(1, "grain_spacing_cm fuera de 1..100");
@@ -290,8 +315,8 @@ static int validate(const cafesort_config_t *cfg, const char *key,
     if (cfg->accel_steps_s2 < 100 || cfg->accel_steps_s2 > 100000) {
         INVALID(1, "accel_steps_s2 fuera de 100..100000");
     }
-    if (cfg->servo_closed_us < 1000 || cfg->servo_closed_us > 2000 ||
-        cfg->servo_open_us < 1000 || cfg->servo_open_us > 2000 ||
+    if (cfg->servo_closed_us < 500 || cfg->servo_closed_us > 2500 ||
+        cfg->servo_open_us < 500 || cfg->servo_open_us > 2500 ||
         cfg->servo_closed_us == cfg->servo_open_us) {
         INVALID(1, "servo_closed_us/open_us invalidos");
     }
@@ -302,8 +327,8 @@ static int validate(const cafesort_config_t *cfg, const char *key,
                                  cfg->servo_negro_closed_us};
         for (int i = 0; i < 4; i++) {
             if (per_servo[i] != 0 &&
-                (per_servo[i] < 1000 || per_servo[i] > 2000)) {
-                INVALID(1, "servo por compuerta fuera de 1000..2000");
+                (per_servo[i] < 500 || per_servo[i] > 2500)) {
+                INVALID(1, "servo por compuerta fuera de 500..2500");
             }
         }
         for (int servo = 0; servo < 2; servo++) {
@@ -313,8 +338,8 @@ static int validate(const cafesort_config_t *cfg, const char *key,
             }
         }
     }
-    if (cfg->gate_dwell_ms < 50 || cfg->gate_dwell_ms > 5000) {
-        INVALID(1, "gate_dwell_ms fuera de 50..5000");
+    if (cfg->gate_dwell_ms < 50 || cfg->gate_dwell_ms > 30000) {
+        INVALID(1, "gate_dwell_ms fuera de 50..30000");
     }
     if (cfg->watchdog_ms < 100 || cfg->watchdog_ms > 5000) {
         INVALID(1, "watchdog_ms fuera de 100..5000");
@@ -353,6 +378,22 @@ static int validate(const cafesort_config_t *cfg, const char *key,
     }
     if (cfg->camera_trigger_delay_ms < 0 || cfg->camera_trigger_delay_ms > 30000) {
         INVALID(1, "camera_trigger_delay_ms fuera de 0..30000");
+    }
+    if (cfg->gate_negro_delay_ms < 0 || cfg->gate_negro_delay_ms > 30000 ||
+        cfg->gate_maduro_delay_ms < 0 || cfg->gate_maduro_delay_ms > 30000) {
+        INVALID(1, "gate_*_delay_ms fuera de 0..30000");
+    }
+    if (cfg->negro_min_score < 0.0 || cfg->negro_min_score > 1.0) {
+        INVALID(1, "negro_min_score fuera de 0..1");
+    }
+    if (cfg->stop_settle_ms < 0 || cfg->stop_settle_ms > 5000) {
+        INVALID(1, "stop_settle_ms fuera de 0..5000");
+    }
+    if (cfg->stop_classify_frames < 1 || cfg->stop_classify_frames > 20) {
+        INVALID(1, "stop_classify_frames fuera de 1..20");
+    }
+    if (cfg->stop_max_ms < 500 || cfg->stop_max_ms > 30000) {
+        INVALID(1, "stop_max_ms fuera de 500..30000");
     }
     if (cfg->telemetry_enabled != 0 && cfg->telemetry_enabled != 1) {
         INVALID(1, "telemetry_enabled debe ser 0 o 1");

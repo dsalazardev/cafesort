@@ -48,6 +48,18 @@ typedef struct {
     double camera_trigger_score; /* score minimo */
     int camera_trigger_rearm_ms; /* re-disparo si el objeto sigue visible */
     int camera_trigger_delay_ms; /* deteccion -> compuerta */
+    /* Viaje camara -> cada compuerta (0 = usar camera_trigger_delay_ms). */
+    int gate_negro_delay_ms;
+    int gate_maduro_delay_ms;
+    /* "negro" exige score >= negro_min_score (0 = sin regla); por debajo se
+     * cuenta como negro_low_class (0 = maduro, -1 = se ignora). */
+    double negro_min_score;
+    int negro_low_class;
+    /* Modo de banda: 0 = continua, 1 = para y clasifica (stop_go). */
+    int stop_go;
+    int stop_settle_ms;       /* espera tras parar antes de votar */
+    int stop_classify_frames; /* frames nuevos con la banda quieta */
+    int stop_max_ms;          /* tope de la inspeccion */
     /* FW-06 telemetria (solo `run`). */
     int telemetry_enabled;
     char telemetry_host[16];

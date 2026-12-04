@@ -92,6 +92,16 @@ struct cafesort_control {
     int cam_absent;
     int cam_armed;
     uint64_t cam_last_trigger_ns;
+    /* Modo para y clasifica: inspeccion con la banda quieta. */
+    int inspecting;
+    uint64_t inspect_since_ns;
+    uint64_t inspect_last_frame_id;
+    int inspect_last_valid;
+    int inspect_frames;
+    int vote_count[4];
+    float vote_best[4];
+    uint64_t vote_frame_id[4];
+    cafesort_latest_meta_t vote_meta[4];
     uint64_t decision_ns;
     uint64_t due_ns;
     uint64_t actuation_ns;
@@ -191,6 +201,21 @@ static double nominal_steps_s(const cafesort_config_t *cfg)
     }
     return (double)cfg->steps_per_rev *
            (cfg->belt_speed_m_s * 1000.0 / cfg->pulley_mm_rev);
+}
+
+/* Viaje camara -> compuerta de la clase. Cada servo esta a distinta
+ * distancia sobre la banda; pinton/verde usan el retardo general. */
+static uint64_t camera_delay_ns(const cafesort_config_t *cfg,
+                                const char *class_name)
+{
+    int ms = cfg->camera_trigger_delay_ms;
+    if (strcmp(class_name, "negro") == 0 && cfg->gate_negro_delay_ms > 0) {
+        ms = cfg->gate_negro_delay_ms;
+    } else if (strcmp(class_name, "maduro") == 0 &&
+               cfg->gate_maduro_delay_ms > 0) {
+        ms = cfg->gate_maduro_delay_ms;
+    }
+    return ms_ns(ms);
 }
 
 static const char *result_for(const char *class_name)
@@ -524,6 +549,132 @@ static void finish_discard(cafesort_control_t *control, uint64_t now,
     set_state(control, CTRL_CLEARING, now);
 }
 
+/* stop_go: deteccion con la banda en marcha -> parar y votar la clase. */
+static void inspect_start(cafesort_control_t *control, uint64_t now)
+{
+    control->inspecting = 1;
+    control->inspect_since_ns = now;
+    control->inspect_last_valid = 0;
+    control->inspect_frames = 0;
+    for (int c = 0; c < 4; c++) {
+        control->vote_count[c] = 0;
+        control->vote_best[c] = 0.0f;
+        control->vote_frame_id[c] = 0;
+    }
+    /* El evento de disparo no debe contar como IR sostenido. */
+    control->synth_ir_on_ns = 0;
+    control->ir_active_since_ns = 0;
+    cafesort_motor_stop(&control->motor);
+    log_info("control: grano detectado; clasificando con la banda quieta");
+}
+
+/* Vota con frames capturados despues de asentarse la banda. Al terminar
+ * reanuda la banda y entrega el resultado a AT_IR con ir_ns = ahora: el grano
+ * estuvo quieto, asi que su posicion corresponde al instante de reanudar. */
+static void inspect_step(cafesort_control_t *control, uint64_t now,
+                         int has_frame, uint64_t frame_id, uint64_t recv_ns,
+                         int has_detection, const char *class_name,
+                         float score)
+{
+    uint64_t settle_end =
+        control->inspect_since_ns + ms_ns(control->cfg.stop_settle_ms);
+    int winner = -1;
+    int total_votes = 0;
+
+    if (has_frame && now >= settle_end && recv_ns >= settle_end &&
+        (!control->inspect_last_valid ||
+         frame_id != control->inspect_last_frame_id)) {
+        control->inspect_last_frame_id = frame_id;
+        control->inspect_last_valid = 1;
+        control->inspect_frames++;
+        if (has_detection &&
+            (double)score >= control->cfg.camera_trigger_score) {
+            int c = class_id_for(class_name);
+            if (c == 3 && (double)score < control->cfg.negro_min_score) {
+                /* Negro con poca confianza: en este banco son maduros. */
+                log_info("control: negro score=%.2f < %.2f; se cuenta como %s",
+                         (double)score, control->cfg.negro_min_score,
+                         control->cfg.negro_low_class == 0 ? "maduro"
+                                                           : "nada");
+                c = control->cfg.negro_low_class;
+            }
+            if (c >= 0) {
+                control->vote_count[c]++;
+                if (score > control->vote_best[c]) {
+                    control->vote_best[c] = score;
+                }
+                control->vote_frame_id[c] = frame_id;
+                memset(&control->vote_meta[c], 0, sizeof(control->vote_meta[c]));
+                control->vote_meta[c].class_id = c;
+                if (control->latest != NULL) {
+                    cafesort_latest_get_meta(control->latest,
+                                             &control->vote_meta[c]);
+                }
+            }
+        }
+    }
+    if (control->inspect_frames < control->cfg.stop_classify_frames &&
+        now - control->inspect_since_ns < ms_ns(control->cfg.stop_max_ms)) {
+        return;
+    }
+
+    for (int c = 0; c < 4; c++) {
+        total_votes += control->vote_count[c];
+        if (control->vote_count[c] == 0) {
+            continue;
+        }
+        if (winner < 0 ||
+            control->vote_count[c] > control->vote_count[winner] ||
+            (control->vote_count[c] == control->vote_count[winner] &&
+             control->vote_best[c] > control->vote_best[winner])) {
+            winner = c;
+        }
+    }
+
+    control->inspecting = 0;
+    control->ir_ns = now;
+    control->at_ir_has_frame = control->inspect_frames > 0;
+    control->at_ir_recv_ns = now;
+    memset(&control->at_ir_meta, 0, sizeof(control->at_ir_meta));
+    if (winner >= 0) {
+        static const char *const names[] = {"maduro", "pinton", "verde",
+                                            "negro"};
+        control->at_ir_has_detection = 1;
+        control->at_ir_frame_id = control->vote_frame_id[winner];
+        control->at_ir_score = control->vote_best[winner];
+        snprintf(control->at_ir_class, sizeof(control->at_ir_class), "%s",
+                 names[winner]);
+        control->at_ir_meta = control->vote_meta[winner];
+        /* LED de la clase en cuanto se conoce (verde/amarillo/rojo). */
+        (void)cafesort_leds_apply_class(&control->leds, names[winner]);
+        log_info("control: clasificado con banda quieta clase=%s votos=%d/%d "
+                 "frames=%d score=%.2f",
+                 names[winner], control->vote_count[winner], total_votes,
+                 control->inspect_frames, (double)control->vote_best[winner]);
+    } else {
+        control->at_ir_has_detection = 0;
+        control->at_ir_frame_id = control->inspect_last_frame_id;
+        control->at_ir_score = 0.0f;
+        control->at_ir_class[0] = '\0';
+        control->at_ir_meta.class_id = -1;
+        log_info("control: sin deteccion con banda quieta (frames=%d)",
+                 control->inspect_frames);
+    }
+
+    /* Solo con clase conocida la banda avanza y lleva el grano a su
+     * compuerta; sin deteccion se queda quieta esperando. */
+    if (winner >= 0) {
+        cafesort_motor_start(&control->motor, nominal_steps_s(&control->cfg),
+                             (double)control->cfg.accel_steps_s2);
+    }
+    control->last_step_check_ns = now;
+    control->last_step_count = cafesort_motor_steps(&control->motor);
+    control->cam_armed = 0;
+    control->cam_consecutive = 0;
+    control->cam_last_trigger_ns = now;
+    set_state(control, CTRL_AT_IR, now);
+}
+
 void cafesort_control_fsm_tick(cafesort_control_t *control, uint64_t now)
 {
     uint64_t frame_id = 0;
@@ -604,11 +755,16 @@ void cafesort_control_fsm_tick(cafesort_control_t *control, uint64_t now)
         }
         control->last_frame_ns = now;
         cafesort_motor_set_direction(&control->motor, 1);
-        cafesort_motor_start(&control->motor, nominal_steps_s(&control->cfg),
-                             (double)control->cfg.accel_steps_s2);
-        log_info("control: motor start target=%.1f accel=%.1f",
-                 nominal_steps_s(&control->cfg),
-                 (double)control->cfg.accel_steps_s2);
+        if (control->cfg.stop_go) {
+            log_info("control: banda quieta esperando grano bajo la camara");
+        } else {
+            cafesort_motor_start(&control->motor,
+                                 nominal_steps_s(&control->cfg),
+                                 (double)control->cfg.accel_steps_s2);
+            log_info("control: motor start target=%.1f accel=%.1f",
+                     nominal_steps_s(&control->cfg),
+                     (double)control->cfg.accel_steps_s2);
+        }
         control->motor_started_ns = now;
         control->last_step_check_ns = now;
         control->last_step_count = cafesort_motor_steps(&control->motor);
@@ -624,6 +780,12 @@ void cafesort_control_fsm_tick(cafesort_control_t *control, uint64_t now)
 
     check_motor_watchdog(control, now);
     if (control->faulted) {
+        return;
+    }
+
+    if (control->inspecting) {
+        inspect_step(control, now, has_frame, frame_id, recv_ns, has_detection,
+                     class_name, score);
         return;
     }
 
@@ -643,6 +805,10 @@ void cafesort_control_fsm_tick(cafesort_control_t *control, uint64_t now)
             if (control->ir_active_since_ns == 0) {
                 control->ir_active_since_ns =
                     ir_event.timestamp_ns != 0 ? ir_event.timestamp_ns : now;
+            }
+            if (control->state == CTRL_ARMED && control->cfg.stop_go) {
+                inspect_start(control, now);
+                return;
             }
             if (control->state == CTRL_ARMED) {
                 /* Flanco IR: se congela el frame mas reciente. */
@@ -713,7 +879,7 @@ void cafesort_control_fsm_tick(cafesort_control_t *control, uint64_t now)
             control->due_ns =
                 control->ir_ns +
                 (control->cfg.trigger_camera
-                     ? ms_ns(control->cfg.camera_trigger_delay_ms)
+                     ? camera_delay_ns(&control->cfg, control->at_ir_class)
                      : delay_ns(&control->cfg));
             control->grains++;
             set_state(control, CTRL_DECIDED, now);
@@ -773,6 +939,10 @@ void cafesort_control_fsm_tick(cafesort_control_t *control, uint64_t now)
             (control->ir_active_since_ns == 0 ||
              now - control->clear_ns >= CLEAR_MAX_NS)) {
             (void)cafesort_buzzer_set(&control->buzzer, 0);
+            if (control->cfg.stop_go) {
+                cafesort_motor_stop(&control->motor);
+                log_info("control: grano entregado; banda quieta esperando");
+            }
             set_state(control, CTRL_ARMED, now);
         }
         return;
@@ -1015,6 +1185,12 @@ int cafesort_control_start_ex(cafesort_control_t **out,
     control->now_ns = now_ns;
     control->trace_fd = -1;
     control->cam_armed = 1;
+    if (cfg->stop_go) {
+        log_info("control: banda PARA Y CLASIFICA (asentar %d ms, %d frames, "
+                 "tope %d ms)",
+                 cfg->stop_settle_ms, cfg->stop_classify_frames,
+                 cfg->stop_max_ms);
+    }
     if (cfg->trigger_camera) {
         log_info("control: disparo por CAMARA (%d frames, score>=%.2f, "
                  "rearme %d ms, retardo %d ms); IR ignorado",
