@@ -41,11 +41,10 @@ La cámara se elige por configuración, nunca con un `0` fijo. La enumeración c
 | 4 | — | — | No abre |
 
 La BRIO está en `USB\VID_046D&PID_085E`, padre `USB\ROOT_HUB30`,
-`Port_#0002.Hub_#0002`. El backend intenta **3840×2160 MJPG**; si 15 fps no se
-negocia usa 30 fps procesando un frame de cada dos. Si el procesado queda
-<10 fps, el modo es `4k_low_fps`; si no hay 4K usa 1080p y marca
-`apt_geometry=false`; si tampoco, 640×480. Un índice equivocado se detecta por
-resolución, brillo y la imagen de `/video`.
+`Port_#0002.Hub_#0002`. Por defecto el backend pide **1920×1080 MJPG**; si se
+configura `CAFESORT_CAPTURE_W/H=3840/2160` intenta 4K y, si no negocia, cae a
+1080p. Con 1080p marca `apt_geometry=false`; si tampoco, usa 640×480. Un índice
+equivocado se detecta por resolución, brillo y la imagen de `/video`.
 
 Variables:
 
@@ -54,7 +53,7 @@ Variables:
 | `CAFESORT_CAPTURE_ENABLED` | `1` | `0` desactiva la captura; `/video` da 503 |
 | `CAFESORT_CAMERA_SOURCE` | vacío | vacío/`2`/`brio` = BRIO índice 2; `droidcam` = dispositivo virtual DroidCam; URL `http://IP:4747/video` = MJPEG por Wi-Fi |
 | `CAFESORT_CAMERA_INDEX` | `2` | Índice de la BRIO en este PC |
-| `CAFESORT_CAMERA_DEVICE` | `Logitech BRIO` | Nombre del dispositivo para ffmpeg; con `droidcam` se fuerza `DroidCam` |
+| `CAFESORT_CAMERA_DEVICE` | `Logitech BRIO` | Nombre del dispositivo para ffmpeg; con `droidcam` se usa este valor (default `DroidCam`) |
 | `CAFESORT_CAMERA_LATENCY_MS` | `0` | Latencia glass-to-glass medida manualmente; si es 0 se reporta la latencia de proceso |
 | `CAFESORT_CAPTURE_W/H` | `1920/1080` | Resolución solicitada |
 | `CAFESORT_CAPTURE_FPS` | `15` | FPS solicitados; si no, 30 y procesa 1 de cada 2 |
@@ -195,7 +194,7 @@ persiste `frame_path` y se sirve en
 - `GET /api/v1/capture/roi` — `x,y,w,h,px_per_cm,roi_x_center_norm,source_w,
   source_h,mode,apt_geometry,apt_performance,macro_f1,domain_test,crop_cm,
   window_cm,band_margins_px,bean_px_typical,fps_capture,fps_processed,fourcc,
-  usb_port,source,source_value,latency_ms,reasons`.
+  usb_port,source,source_value,latency_ms,latency_kind,fps,reasons`.
 - `GET /video` — MJPEG full 640×480.
 - `GET /video?crop=1` — MJPEG del recorte 640×640; 503 si no hay crop.
 
@@ -212,11 +211,11 @@ cd "cafesort\Backend"
 
 La configuración de `pyproject.toml` fija
 `--basetemp=C:/Users/USUARIO/AppData/Local/cafesort-pytest -p no:cacheprovider`;
-no hacen falta flags extra. Deben pasar **31 tests**: API, captura 4K sintética,
+no hacen falta flags extra. Deben pasar **35 tests**: API, captura 4K sintética,
 configuración, modos de fallback, ROI, ring/memoria, reconexión de fuente,
 paridad TCP del crop, MJPEG full/crop, thumbnails, bbox ×0,5, retención con
 `frame_path=NULL`, `/video` 503, USB, aptitudes separadas (pending y passed),
-fuente DroidCam por URL y fallback a BRIO.
+fuente DroidCam por URL, parsing de fuente y fallback a BRIO.
 Usan una DB temporal vía `CAFESORT_DB` y no tocan `data/cafesort.db`.
 
 ## Verificación

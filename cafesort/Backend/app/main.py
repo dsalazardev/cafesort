@@ -391,6 +391,9 @@ def create_app(
                 "calibration": "unmeasured",
                 "fps_capture": 0.0,
                 "fps_processed": 0.0,
+                "latency_ms": 0.0,
+                "source": "disabled",
+                "source_value": "",
                 "roi_x_center_norm": 0.0,
                 "crop_cm": None,
                 "crop_available": False,
@@ -426,8 +429,11 @@ def create_app(
                 "bean_px_typical": 0.0,
                 "fps_capture": 0.0,
                 "fps_processed": 0.0,
+                "latency_ms": 0.0,
                 "fourcc": "----",
                 "usb_port": "unknown",
+                "source": "disabled",
+                "source_value": "",
                 "reasons": ["capture_disabled"],
             }
         return capture.roi_status()
